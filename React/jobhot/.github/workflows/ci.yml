@@ -1,0 +1,150 @@
+# Hard gates (AGENTS.md / TODO §A.4). A red job blocks the merge; fix the code, never weaken the gate.
+# Run the same checks locally with `scripts/check.sh`.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Front end (typecheck, lint, format, test, build, audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm test
+      # The logic of deploy/ops.sh (DEP-09) against a stand-in docker: guards, prod gates, release history, rollback.  No Docker host needed.
+      - run: bash scripts/test-ops.sh
+      - run: npm run build
+      # The built app has to fit the Content-Security-Policy of deploy/Caddyfile (no inline script/style, no new external host): SEC-18, DEP-04.
+      - run: node scripts/check-csp.mjs
+      # No console output or debugger statements in the production bundle (SEC-25, DEP-02).
+      - run: node scripts/check-no-console.mjs
+      - name: Dependency audit
+        run: npm audit --audit-level=high
+
+  proxy:
+    name: Proxy and browser (real Caddy and real Chromium, CSP, glass fallbacks and contrast)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # Caddy 2.10.0, checked against the release's published checksum before it is trusted.
+      - name: Install Caddy
+        run: |
+          curl -sSL -o caddy.tgz https://github.com/caddyserver/caddy/releases/download/v2.10.0/caddy_2.10.0_linux_amd64.tar.gz
+          echo "43f22cf5b4dffb123c3c984023f0817f44d9ace93749d64cfffe124016595722  caddy.tgz" | sha256sum -c -
+          tar xzf caddy.tgz caddy && sudo mv caddy /usr/local/bin/caddy && caddy version
+      - run: python3 scripts/smoke-caddy.py
+      - run: pip install playwright pillow && playwright install --with-deps chromium
+      # Opens every public route under the enforced production CSP and fails on any violation (DEP-04, SEC-18).
+      - run: python3 scripts/csp-browser-check.py
+        env:
+          REQUIRE_BROWSER: '1'
+      # The glass header / bottom nav / apply bar (DES-08): solid with prefers-reduced-transparency and without backdrop-filter, text contrast measured on rendered pixels.
+      - run: python3 scripts/glass-check.py
+        env:
+          REQUIRE_BROWSER: '1'
+
+  web-image:
+    name: Web image (the Dockerfile builds, runs, and serves the SPA with the right headers)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Builds the image from the Dockerfile (DEP-02), starts it and checks fallback, cache headers, CSP, hidden paths and what is inside the image.
+      - run: bash scripts/smoke-web-image.sh
+
+  api-image:
+    name: API image (the backend Dockerfile builds, runs against MariaDB, is healthy, non-root, secret-free)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Builds backend/Dockerfile (DEP-01), starts it with a throw-away MariaDB and checks user, health, start-up refusal without config, contents and logs.
+      - run: bash scripts/smoke-api-image.sh
+
+  backend:
+    name: Back end (build with warnings as errors, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: backend/global.json
+      # TreatWarningsAsErrors is set in backend/Directory.Build.props, so a warning fails the build.
+      - run: dotnet build backend/JobHot.slnx -c Release
+      - run: dotnet test backend/JobHot.slnx -c Release --no-build
+      # The real HTTP layer (routing, auth, rate limiting, legacy adapter) + Application services on in-memory repositories,
+      # driven over HTTP by a Python script. Needs no database; the EF repositories are not covered by it.
+      - run: bash backend/tests/run-e2e.sh
+
+  design-sync:
+    name: Design frames in sync (DES-09)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # The PR text goes through an environment variable, never interpolated into the script.
+      - run: bash scripts/check-design-sync.sh "origin/$BASE_REF"
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: ${{ github.base_ref }}
+
+  seed:
+    name: Seed import (throwaway MariaDB, latin1 client, row counts, Vietnamese bytes)
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: ci-throwaway
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=24
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq mariadb-client
+      # Imports the committed server/jobhot.sql the way a fresh clone does and fails on a rejected statement, a wrong row count,
+      # double-encoded Vietnamese or shifted columns (NEW-97, NEW-98, NEW-110). Drops `jobhot` on the service container only.
+      - run: bash scripts/check-seed.sh
+        env:
+          MARIADB_ARGS: -h127.0.0.1 -P3306 -uroot -pci-throwaway
+      # Backup then restore on the same scratch server (DEP-09, DEP-07): unsafe restores are refused, the real one gives back a byte-identical database.
+      - run: bash scripts/check-backup.sh
+        env:
+          MARIADB_ARGS: -h127.0.0.1 -P3306 -uroot -pci-throwaway
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
