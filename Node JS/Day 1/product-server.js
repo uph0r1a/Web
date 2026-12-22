@@ -1,82 +1,90 @@
-import http from "node:http";
+import { createServer } from 'node:http';
+import { URL } from 'node:url';
 
 const products = [
-    {
-        "id": 1,
-        "name": "iPhone 16",
-        "price": 19990000,
-        "category": "Electronics"
-    },
-    {
-        "id": 2,
-        "name": "Samsung Galaxy S24",
-        "price": 17990000,
-        "category": "Electronics"
-    },
-    {
-        "id": 3,
-        "name": "Nike Air Force 1",
-        "price": 2500000,
-        "category": "Shoes"
-    },
-    {
-        "id": 4,
-        "name": "Mechanical Keyboard",
-        "price": 1500000,
-        "category": "Accessories"
-    },
-    {
-        "id": 5,
-        "name": "Apple",
-        "price": 30000,
-        "category": "Fruit"
-    }
-]
+    { id: 1, name: 'Laptop Dell', price: 15000000, category: 'electronics' },
+    { id: 2, name: 'iPhone 15', price: 20000000, category: 'electronics' },
+    { id: 3, name: 'Bàn phím cơ', price: 800000, category: 'accessories' },
+    { id: 4, name: 'Chuột Logitech', price: 500000, category: 'accessories' },
+    { id: 5, name: 'Màn hình Samsung', price: 5000000, category: 'electronics' },
+    { id: 6, name: 'Tai nghe Bluetooth', price: 1200000, category: 'accessories' }
+];
 
-const server = http.createServer((req, res) => {
-    const url = new URL(req.url, "http://localhost:3000");
-    const arr = url.pathname.split("/");
-    const searchCategory = url.searchParams.get("category").toLowerCase();
-    const searchPrice = url.searchParams.get("maxPrice") ?  Number(url.searchParams.get("maxPrice")) : null;
+function sendJSON(res, statusCode, data) {
+    res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(data, null, 2));
+}
 
-    if (url.pathname === "/products") {
-        if (searchCategory) {
-            res.writeHead(200, { "content-type": "application/json" });
-            res.end(JSON.stringify(products.filter((p) => p.category.toLowerCase() === searchCategory), null, 2));
-            return
-        } else if (searchPrice === null) {
-            res.writeHead(200, { "content-type": "application/json" });
-            res.end(JSON.stringify(products.filter((p) => p.price <= searchPrice), null, 2))
-            return;
-        }
-        else {
-            res.writeHead(200, { "content-type": "application/json" });
-            res.end(JSON.stringify(products, null, 2))
-            return;
-        }
+const server = createServer((req, res) => {
+    const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    const pathname = parsedUrl.pathname;
+    const method = req.method;
+
+    if (method !== 'GET') {
+        res.setHeader('Allow', 'GET');
+
+        return sendJSON(res, 405, { message: 'Method Not Allowed' });
     }
 
-    if (arr[1] === "products") {
-        if (arr[2] && Number.isInteger(Number(arr[2].trim()))) {
-            res.writeHead(200, { "content-type": "application/json" });
-            res.end(JSON.stringify(products.find((p) => p.id === Number(arr[2].trim())), null, 2))
-            return;
-        } else if (arr[2] && products.find((p) => p.id === Number(arr[2].trim())) === undefined) {
-            res.writeHead(404, { "content-type": "text/plain" });
-            res.end("404 Not found");
-            return;
-        } else {
-            res.writeHead(400, { "content-type": "text/plain" });
-            res.end("400 Bad Request");
-            return;
+    if (pathname === '/products') {
+        let result = [...products];
+
+        const category = parsedUrl.searchParams.get('category');
+        const maxPrice = parsedUrl.searchParams.get('maxPrice');
+
+        if (category !== null) {
+            if (!category.trim()) {
+                return sendJSON(res, 400, { message: 'Category không được để trống' });
+            }
+
+            result = result.filter(product => product.category.toLowerCase() === category.trim().toLowerCase());
         }
-    } else {
-        res.writeHead(400, { "content-type": "text/plain" });
-        res.end("400 Bad Request");
-        return;
+
+        if (maxPrice !== null) {
+            const price = Number(maxPrice);
+
+            if (maxPrice.trim() === '' || !Number.isFinite(price) || price < 0) {
+                return sendJSON(res, 400, { message: 'maxPrice phải là một số không âm hợp lệ' });
+            }
+
+            result = result.filter(product => product.price <= price);
+        }
+
+        return sendJSON(res, 200, {
+            total: result.length,
+            data: result
+        });
     }
+
+    const productMatch = pathname.match(/^\/products\/([^/]+)$/);
+
+    if (productMatch) {
+        const id = Number(productMatch[1]);
+
+        if (!Number.isSafeInteger(id) || id <= 0) {
+            return sendJSON(res, 400, { message: 'ID sản phẩm không hợp lệ' });
+        }
+
+        const product = products.find(item => item.id === id);
+
+        if (!product) {
+            return sendJSON(res, 404, { message: 'Không tìm thấy sản phẩm' });
+        }
+
+        return sendJSON(res, 200, { data: product });
+    }
+
+    if (pathname === '/stats') {
+        const totalProducts = products.length;
+        const totalValue = products.reduce((sum, product) => sum + product.price, 0);
+        const averagePrice = totalProducts > 0 ? totalValue / totalProducts : 0;
+
+        return sendJSON(res, 200, { totalProducts, totalValue, averagePrice });
+    }
+
+    return sendJSON(res, 404, { message: 'Route không tồn tại' });
 });
 
 server.listen(3000, () => {
-    console.log("Server is running at http://localhost:3000")
-})
+    console.log(`Server đang chạy tại http://localhost:3000`);
+});
