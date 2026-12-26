@@ -9,6 +9,7 @@ import { restDownload, saveBlob } from '../../lib/api';
 import { formatDate } from '../../lib/format';
 import type { Applicant } from '../../types/rest';
 import { CandidateStatusChip } from './constants';
+import CvPreview from './CvPreview';
 
 /** "React, Node.js ,  SQL" → ["React", "Node.js", "SQL"]. Skills are free text on the profile. */
 export const splitSkills = (skills: string | null | undefined): string[] =>
@@ -70,12 +71,12 @@ const CandidateDialog = ({ candidate, onClose }: { candidate: Applicant; onClose
                 <div>
                     <dt className="mb-1 text-xs font-bold text-muted">Liên hệ</dt>
                     <dd className="flex flex-wrap gap-x-5 gap-y-1">
-                        <a className="inline-flex items-center gap-1.5 underline-offset-4 hover:underline" href={`mailto:${candidate.email}`}>
+                        <a className="inline-flex min-h-11 items-center gap-1.5 underline-offset-4 hover:underline" href={`mailto:${candidate.email}`}>
                             <Mail className="size-4" aria-hidden="true" />
                             {candidate.email}
                         </a>
                         {candidate.phone && (
-                            <a className="inline-flex items-center gap-1.5 underline-offset-4 hover:underline" href={`tel:${candidate.phone}`}>
+                            <a className="inline-flex min-h-11 items-center gap-1.5 underline-offset-4 hover:underline" href={`tel:${candidate.phone}`}>
                                 <Phone className="size-4" aria-hidden="true" />
                                 {candidate.phone}
                             </a>
@@ -101,12 +102,13 @@ const CandidateDialog = ({ candidate, onClose }: { candidate: Applicant; onClose
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-control bg-sunken px-4 py-3">
                 <p className="text-[13px] text-muted">{candidate.hasCv ? `CV đính kèm: ${candidate.cvName || 'có'}` : 'Ứng viên chưa tải CV lên.'}</p>
                 {candidate.hasCv && (
-                    <Button variant="outline" size="sm" loading={downloading} onClick={() => void downloadCv()}>
+                    <Button variant="secondary" size="sm" className="h-11" loading={downloading} onClick={() => void downloadCv()}>
                         <Download className="size-4" aria-hidden="true" />
                         Tải CV
                     </Button>
                 )}
             </div>
+            {candidate.hasCv && <CvPreview key={candidate.applicationId} applicationId={candidate.applicationId} />}
         </Dialog>
     );
 };

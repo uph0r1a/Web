@@ -1,14 +1,15 @@
 using JobHot.Application.Abstractions;
 using JobHot.Application.Common;
+using JobHot.Application.Files;
 using JobHot.Domain;
 
 namespace JobHot.Application.Auth;
 
 public sealed record AuthenticatedUser(int Id, string Email, UserRole Role, string Name, string? Industry, string? Company, string? Avatar);
 
-public sealed record RegisterRequest(string? FullName, string? Email, string? Password, string? Role, string? Industry, string? Company, string? Avatar);
+public sealed record RegisterRequest(string? FullName, string? Email, string? Password, string? Role, string? Industry, string? Company, byte[]? Avatar, bool AcceptTerms = false);
 
-public sealed class AuthService(IUserRepository users, IPasswordService passwords, PasswordTimingDecoy decoy, IEmailSender email)
+public sealed class AuthService(IUserRepository users, IPasswordService passwords, PasswordTimingDecoy decoy, IEmailSender email, FileStore files)
 {
     public const int MinPasswordLength = 8;
     public const int MaxPasswordBytes = 72; // bcrypt silently ignores everything after 72 bytes
@@ -28,7 +29,27 @@ public sealed class AuthService(IUserRepository users, IPasswordService password
         if (user.Status == UserStatus.Suspended)
             return new Error(ErrorKind.Forbidden, "auth.suspended", "Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản trị viên.");
 
+        await UpgradeHashIfOldAsync(user, password, ct);
+
         return Result<AuthenticatedUser>.Success(ToAuthenticated(user));
+    }
+
+    /// <summary>
+    /// NEW-09: the password just verified, so this is the one moment the plain text is available to write a stronger hash. A failure here must never
+    /// fail the login (the old hash still works), so everything except cancellation is swallowed; the next login tries again.
+    /// </summary>
+    private async Task UpgradeHashIfOldAsync(User user, string password, CancellationToken ct)
+    {
+        if (!passwords.NeedsRehash(user.PasswordHash)) return;
+
+        try
+        {
+            await users.UpgradePasswordHashAsync(user.Id, user.PasswordHash, passwords.Hash(password), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // intentionally ignored: see summary
+        }
     }
 
     public async Task<Result<UserRole>> RegisterAsync(RegisterRequest request, CancellationToken ct)
@@ -39,6 +60,8 @@ public sealed class AuthService(IUserRepository users, IPasswordService password
 
         if (fullName.Length == 0 || address.Length == 0 || password.Length == 0)
             return new Error(ErrorKind.Validation, "auth.missing_fields", "Thiếu thông tin bắt buộc.");
+        if (!request.AcceptTerms)
+            return new Error(ErrorKind.Validation, "auth.consent_required", "Vui lòng đồng ý với Điều khoản sử dụng và Chính sách quyền riêng tư để tạo tài khoản.");
         if (!Input.IsValidEmail(address))
             return new Error(ErrorKind.Validation, "auth.invalid_email", "Email không hợp lệ.");
         if (password.Length < MinPasswordLength)
@@ -60,8 +83,32 @@ public sealed class AuthService(IUserRepository users, IPasswordService password
         // "job_seeker") is a seeker, exactly like the PHP API.
         var role = string.Equals(request.Role, "employer", StringComparison.Ordinal) ? UserRole.Employer : UserRole.User;
 
-        var id = await users.CreateAsync(new NewUser(fullName, address, passwords.Hash(password), role, industry, company, Input.SanitizeAvatar(request.Avatar)), ct);
-        if (id is null) return new Error(ErrorKind.Conflict, "auth.email_taken", "Email này đã được sử dụng.");
+        // An unusable avatar is ignored (as before); a valid one is stored before the account row that points at it.
+        PreparedUpload? avatar = null;
+        if (request.Avatar is { Length: > 0 })
+        {
+            var prepared = files.Prepare(FileKinds.Avatar, request.Avatar, null);
+            if (prepared.IsSuccess) avatar = prepared.Value;
+        }
+
+        if (avatar is not null) await files.SaveAsync(avatar, ct);
+
+        int? id;
+        try
+        {
+            id = await users.CreateAsync(new NewUser(fullName, address, passwords.Hash(password), role, industry, company, avatar?.Metadata, LegalDocuments.Version, DateTime.UtcNow), ct);
+        }
+        catch (Exception)
+        {
+            await files.DiscardAsync([avatar]);
+            throw;
+        }
+
+        if (id is null)
+        {
+            await files.DiscardAsync([avatar]);
+            return new Error(ErrorKind.Conflict, "auth.email_taken", "Email này đã được sử dụng.");
+        }
 
         await email.SendWelcomeAsync(address, fullName, ct);
 

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { Editor } from '@tiptap/react';
 import JobFormDialog, { todayInVietnam, validateJobForm } from './JobFormDialog';
 import { mockFetch, problem } from '../../test/fetchMock';
 import { renderApp } from '../../test/render';
@@ -15,6 +16,7 @@ const valid = {
     level: 'Nhân viên',
     quantity: '',
     experience: '',
+    workMode: '',
     deadline: '2026-12-31',
     description: 'Mô tả',
     requirements: '',
@@ -67,9 +69,27 @@ const existing: EmployerJobDetail = {
     categoryId: 2,
     deadline: '2099-01-01',
     status: 'active',
+    logo: null,
+    companyInfo: { website: null, size: null, field: null, address: null, description: null },
+    categoryName: null,
+    categoryIcon: null,
+    applicants: null,
+    createdAt: null,
+    salaryMin: null,
+    salaryMax: null,
+    salaryCurrency: '',
+    salaryNegotiable: false,
+    workMode: null,
 };
 
 describe('JobFormDialog', () => {
+    it('shows what an existing posting really holds, not the first option (FEAT-30)', () => {
+        renderApp(<JobFormDialog job={{ ...existing, location: '', categoryName: 'Kế toán' }} categories={[]} onClose={() => undefined} onSaved={() => undefined} />);
+
+        expect(screen.getByLabelText(/Địa điểm/)).toHaveDisplayValue('Chưa ghi, hãy chọn');
+        expect(screen.getByLabelText(/Danh mục/)).toHaveDisplayValue('Kế toán');
+    });
+
     it('does not call the API while required fields are missing', async () => {
         const calls = mockFetch({});
         renderApp(<JobFormDialog job={null} categories={[]} onClose={() => undefined} onSaved={() => undefined} />);
@@ -86,7 +106,8 @@ describe('JobFormDialog', () => {
         renderApp(<JobFormDialog job={null} categories={[{ id: 4, name: 'CNTT', icon: null, jobCount: 0 }]} onClose={() => undefined} onSaved={onSaved} />);
 
         await userEvent.type(screen.getByLabelText(/Tiêu đề công việc/), '  Lập trình viên  ');
-        await userEvent.type(screen.getByLabelText(/Mô tả công việc/), 'Viết code');
+        const description = (await screen.findByRole('textbox', { name: /Mô tả công việc/ })) as HTMLElement & { editor: Editor };
+        act(() => void description.editor.commands.insertContent('Viết code'));
         await userEvent.type(screen.getByLabelText(/Hạn nộp hồ sơ/), '2099-05-06');
         await userEvent.selectOptions(screen.getByLabelText(/Danh mục/), '4');
         await userEvent.click(screen.getByRole('button', { name: 'Đăng tuyển dụng' }));
@@ -126,5 +147,52 @@ describe('JobFormDialog', () => {
 
         expect(await screen.findByText('Hạn nộp hồ sơ không được ở trong quá khứ.')).toBeInTheDocument();
         expect(onSaved).not.toHaveBeenCalled();
+    });
+});
+
+describe('JobFormDialog copying an earlier posting (NEW-173)', () => {
+    const old: EmployerJobDetail = { ...existing, status: 'rejected', deadline: '2020-01-01', applicants: 12, createdAt: '2020-01-01T00:00:00', workMode: 'remote' };
+    const open = (onSaved = vi.fn()) => renderApp(<JobFormDialog job={null} copyOf={old} categories={[]} onClose={() => undefined} onSaved={onSaved} />);
+
+    it('pre-fills the fields but not the deadline, and saves nothing by itself', async () => {
+        const calls = mockFetch({});
+        open();
+
+        expect(screen.getByLabelText(/Tiêu đề công việc/)).toHaveValue('Backend Dev');
+        expect(screen.getByLabelText(/Hạn nộp hồ sơ/)).toHaveValue('');
+        await userEvent.click(screen.getByRole('button', { name: 'Đăng tuyển dụng' }));
+
+        expect(await screen.findByText(/Vui lòng chọn hạn nộp/)).toBeInTheDocument();
+        expect(calls).toHaveLength(0);
+    });
+
+    it('submits a new posting with the copied fields and no status or history', async () => {
+        const calls = mockFetch({ 'POST /api/v1/employer/jobs': { status: 201, body: { id: 8 } } });
+        const onSaved = vi.fn();
+        open(onSaved);
+
+        await userEvent.type(screen.getByLabelText(/Hạn nộp hồ sơ/), '2099-05-06');
+        await userEvent.click(screen.getByRole('button', { name: 'Đăng tuyển dụng' }));
+
+        await waitFor(() => expect(onSaved).toHaveBeenCalledWith(true));
+        expect(calls).toHaveLength(1);
+        expect(calls[0]?.method).toBe('POST');
+        expect(calls[0]?.body).toEqual({
+            title: 'Backend Dev',
+            description: 'Viết API',
+            requirements: 'C#',
+            benefits: 'Bảo hiểm',
+            responsibilities: 'Thiết kế',
+            salary: '30 triệu',
+            location: 'Đà Nẵng',
+            workType: 'Full-time',
+            level: 'Senior',
+            categoryId: 2,
+            quantity: 3,
+            gender: 'Nam',
+            experience: '3-5 năm',
+            workMode: 'remote',
+            deadline: '2099-05-06',
+        });
     });
 });

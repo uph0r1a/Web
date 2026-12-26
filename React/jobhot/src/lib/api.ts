@@ -1,104 +1,19 @@
-import type { ApiEnvelope, Job } from '../types/api';
-import { clearSession } from './auth';
-import { API_URL, REST_URL } from './config';
+import { paged } from './apiSchemas';
+import { CLIENT_HEADERS, clearSession, getSession } from './auth';
+import { announceMaintenance } from './maintenance';
+import { REST_URL } from './config';
+import { reportError } from './errorReporting';
+import type { z } from './zod';
 
-/** Legacy `?action=` endpoint; see `config.ts` for how it is resolved (VITE_API_URL or a same-origin path). */
-export const API = API_URL;
-
+const INVALID_MESSAGE = 'Phản hồi không hợp lệ.';
 const EMPTY_BODY_MESSAGE = 'Máy chủ gặp lỗi. Vui lòng thử lại sau.';
 const NETWORK_MESSAGE = 'Không thể kết nối tới máy chủ. Kiểm tra mạng và thử lại.';
 
 type QueryValue = string | number | boolean | null | undefined;
 
-export interface ApiResult<T> {
-    success: boolean;
-    data: T | undefined;
-    message: string | undefined;
-    status: number;
-    networkError: boolean;
-    aborted?: boolean;
-}
-
-interface ApiOptions {
-    method?: 'GET' | 'POST';
-    query?: Record<string, QueryValue>;
-    body?: unknown;
-    auth?: boolean;
-    signal?: AbortSignal;
-}
-
-const buildQuery = (query: Record<string, QueryValue> = {}): string =>
-    Object.entries(query)
-        .filter(([, value]) => value !== undefined && value !== null && value !== '')
-        .map(([key, value]) => `&${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
-        .join('');
-
-const tryParse = <T>(text: string): ApiEnvelope<T> | null => {
-    try {
-        return JSON.parse(text) as ApiEnvelope<T>;
-    } catch {
-        return null;
-    }
-};
-
-// The PHP build can print notices before the JSON (see Dashboard's old apiFetch), so tolerate leading junk.
-const parseJson = <T>(text: string): ApiEnvelope<T> | null => {
-    const parsed = tryParse<T>(text);
-    if (parsed) return parsed;
-
-    const start = text.indexOf('{');
-    return start > 0 ? tryParse<T>(text.slice(start)) : null;
-};
-
-/**
- * One place for every API call.
- * Resolves (never throws) to { success, data, message, status, networkError }.
- * `success` is true only when the HTTP status is 2xx AND the body says success.
- * `T` is the shape of `data`; the body is trusted, not validated at runtime.
- */
-export const api = async <T = unknown>(action: string, { method = 'GET', query, body, auth = false, signal }: ApiOptions = {}): Promise<ApiResult<T>> => {
-    const headers: Record<string, string> = {};
-    const token = auth ? localStorage.getItem('token') : null;
-
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
-    if (token) headers['Authorization'] = `Bearer ${token}`;
-
-    try {
-        const init: RequestInit = { method, headers };
-        if (body !== undefined) init.body = JSON.stringify(body);
-        if (signal) init.signal = signal;
-
-        const response = await fetch(`${API}?action=${action}${buildQuery(query)}`, init);
-        const text = await response.text();
-        const json = text ? parseJson<T>(text) : null;
-
-        return {
-            success: response.ok && json?.success === true,
-            data: json?.data,
-            message: json?.message || (json ? undefined : EMPTY_BODY_MESSAGE),
-            status: response.status,
-            networkError: false,
-        };
-    } catch (error) {
-        const aborted = error instanceof DOMException && error.name === 'AbortError';
-
-        return {
-            success: false,
-            data: undefined,
-            message: aborted ? undefined : NETWORK_MESSAGE,
-            status: 0,
-            networkError: true,
-            aborted,
-        };
-    }
-};
-
-/** Jobs come back as data.jobs on newer endpoints and as a bare array on older ones. */
-export const jobsFrom = <J extends Job = Job>(data: { jobs?: J[] } | J[] | undefined): J[] => (Array.isArray(data) ? data : data?.jobs ?? []);
-
 // ---- REST (/api/v1) ------------------------------------------------------------------------------------------------
 // The ASP.NET Core API's own contract: plain JSON bodies, status codes that mean what they say, and RFC 7807 problem
-// documents (`{ detail, code }`) for errors. Used by the employer and admin screens, which the PHP API never served.
+// documents (`{ detail, code }`) for errors. Every screen calls the back end through here.
 
 /** REST base (`/api/v1`); see `config.ts` (VITE_API_BASE or a same-origin path). */
 export const REST = REST_URL;
@@ -115,11 +30,13 @@ export interface RestResult<T> {
     aborted: boolean;
 }
 
-interface RestOptions {
+interface RestOptions<T = unknown> {
+    /** What a successful body must look like (`apiSchemas.ts`); the result's type comes from it. A body that does not fit is a failure (`response.invalid`). */
+    schema?: z.ZodMiniType<T> | undefined;
     method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     query?: Record<string, QueryValue>;
     body?: unknown;
-    /** Send the bearer token (default true: nearly every REST route needs it). */
+    /** False for calls that need no session (login, register): a 401 from them is a wrong password, not an expired session. Default true. */
     auth?: boolean;
     signal?: AbortSignal;
 }
@@ -141,25 +58,28 @@ const restQuery = (query: Record<string, QueryValue> = {}): string => {
 const statusMessage = (status: number): string => {
     if (status === 401) return 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.';
     if (status === 403) return 'Bạn không có quyền thực hiện thao tác này.';
+    if (status === 503) return 'JobHot đang bảo trì. Vui lòng quay lại sau ít phút.';
     if (status === 429) return 'Bạn thao tác quá nhanh. Vui lòng thử lại sau ít phút.';
     return EMPTY_BODY_MESSAGE;
 };
 
 /**
  * Calls a REST route. Resolves (never throws) to `{ ok, data, message, code, status, networkError, aborted }`.
- * A 401 on an authenticated call means the token is no longer valid: the stored session is cleared (BUG-30), which sends
+ * A 401 on an authenticated call means the session is no longer valid: the stored session is cleared (BUG-30), which sends
  * the route guards back to the login page, and `message` says so.
  */
-export const rest = async <T = unknown>(path: string, { method = 'GET', query, body, auth = true, signal }: RestOptions = {}): Promise<RestResult<T>> => {
-    const headers: Record<string, string> = { Accept: 'application/json' };
-    const token = auth ? localStorage.getItem('token') : null;
+export const rest = async <T = unknown>(path: string, { method = 'GET', query, body, auth = true, signal, schema }: RestOptions<T> = {}): Promise<RestResult<T>> => {
+    // The session is an HttpOnly cookie the browser attaches (SEC-10); X-JobHot-Client selects it on the API and doubles as the CSRF header.
+    const headers: Record<string, string> = { Accept: 'application/json', ...CLIENT_HEADERS };
+    const hadSession = auth && getSession().isLoggedIn;
 
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
-    if (token) headers['Authorization'] = `Bearer ${token}`;
+    // A FormData body is a file upload (API-06): the browser writes multipart/form-data and its boundary itself.
+    const form = body instanceof FormData ? body : undefined;
+    if (body !== undefined && !form) headers['Content-Type'] = 'application/json';
 
     try {
-        const init: RequestInit = { method, headers };
-        if (body !== undefined) init.body = JSON.stringify(body);
+        const init: RequestInit = { method, headers, credentials: 'include' };
+        if (body !== undefined) init.body = form ?? JSON.stringify(body);
         if (signal) init.signal = signal;
 
         const response = await fetch(`${REST}${path}${restQuery(query)}`, init);
@@ -174,10 +94,22 @@ export const rest = async <T = unknown>(path: string, { method = 'GET', query, b
             }
         }
 
-        if (response.status === 401 && token) clearSession();
+        if (response.status === 401 && hadSession) clearSession();
+        if (response.status === 503) announceMaintenance();
 
         if (response.ok) {
-            return { ok: true, data: (json ?? undefined) as T | undefined, message: undefined, code: undefined, status: response.status, networkError: false, aborted: false };
+            let data = (json ?? undefined) as T | undefined;
+            if (schema) {
+                const checked = schema.safeParse(json);
+                if (!checked.success) {
+                    // Names the route and field only, never a value: the report must not carry personal data.
+                    const where = checked.error.issues[0]?.path.join('.') || 'body';
+                    reportError(new Error(`invalid response: ${method} ${path.replace(/\d+/g, ':id')} at ${where}`));
+                    return { ok: false, data: undefined, message: INVALID_MESSAGE, code: 'response.invalid', status: response.status, networkError: false, aborted: false };
+                }
+                data = checked.data;
+            }
+            return { ok: true, data, message: undefined, code: undefined, status: response.status, networkError: false, aborted: false };
         }
 
         const problem = (json && typeof json === 'object' ? json : {}) as Problem;
@@ -205,7 +137,29 @@ export interface Paged<T> {
     total: number;
 }
 
-/** True when the token was rejected (the session has already been cleared by then). */
+const ALL_PAGE_SIZE = 100;
+const ALL_MAX_PAGES = 20;
+
+/**
+ * Every row of a paged list (API-01), for a drop-down or an id set that needs all of them: follows `total` page by page, 100 rows at a time and at most 20
+ * pages (2000 rows). Stops at the first failed page and returns that failure. Screens that SHOW a list page it with `rest` and a pager instead.
+ */
+export const restAll = async <T>(path: string, schema: z.ZodMiniType<T>, { query, auth = true, signal }: Pick<RestOptions, 'query' | 'auth' | 'signal'> = {}): Promise<RestResult<T[]>> => {
+    const pageSchema = paged(schema) as unknown as z.ZodMiniType<Paged<T>>;
+    const items: T[] = [];
+    let last: RestResult<Paged<T>> | undefined;
+
+    for (let page = 1; page <= ALL_MAX_PAGES; page += 1) {
+        last = await rest(path, { schema: pageSchema, query: { ...query, page, pageSize: ALL_PAGE_SIZE }, auth, ...(signal ? { signal } : {}) });
+        if (!last.ok) return { ...last, data: undefined };
+        items.push(...last.data!.items);
+        if (last.data!.items.length === 0 || items.length >= last.data!.total) break;
+    }
+
+    return { ...last!, data: items };
+};
+
+/** True when the session was rejected (it has already been cleared by then). */
 export const isAuthFailure = (result: { status: number }): boolean => result.status === 401;
 
 export interface DownloadResult {
@@ -215,18 +169,17 @@ export interface DownloadResult {
     message: string | undefined;
 }
 
-/** Fetches a binary REST response (a CV) with the bearer token — an `<a href>` cannot send the Authorization header. */
+/** Fetches a binary REST response (a CV) with the session cookie; a plain `<a href>` would also send it but cannot show an error or name the file. */
 export const restDownload = async (path: string, signal?: AbortSignal): Promise<DownloadResult> => {
-    const token = localStorage.getItem('token');
-    const headers: Record<string, string> = {};
-    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const hadSession = getSession().isLoggedIn;
 
     try {
-        const init: RequestInit = { headers };
+        const init: RequestInit = { headers: { ...CLIENT_HEADERS }, credentials: 'include' };
         if (signal) init.signal = signal;
 
         const response = await fetch(`${REST}${path}`, init);
-        if (response.status === 401 && token) clearSession();
+        if (response.status === 401 && hadSession) clearSession();
+        if (response.status === 503) announceMaintenance();
 
         if (!response.ok) {
             let detail: string | undefined;

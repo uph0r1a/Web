@@ -26,10 +26,26 @@ internal sealed class EfAuditLog(JobHotDbContext db) : IAuditLog
     {
         var entries = db.AdminAudit.AsNoTracking();
         if (query.Action is { } action) entries = entries.Where(a => a.Action == action);
+        if (query.Search is { } search)
+        {
+            var pattern = EfHelpers.ContainsPattern(search);
+            entries = entries.Where(a =>
+                EF.Functions.Like(a.Action, pattern, EfHelpers.LikeEscapeCharacter)
+                || EF.Functions.Like(a.TargetLabel!, pattern, EfHelpers.LikeEscapeCharacter)
+                || EF.Functions.Like(a.Details!, pattern, EfHelpers.LikeEscapeCharacter)
+                || db.Users.Any(u => u.Id == a.AdminId && (EF.Functions.Like(u.FullName, pattern, EfHelpers.LikeEscapeCharacter) || EF.Functions.Like(u.Email, pattern, EfHelpers.LikeEscapeCharacter))));
+        }
+
+        var desc = query.Sort?.Descending ?? true;
+        var ordered = query.Sort?.Key switch
+        {
+            "action" => desc ? entries.OrderByDescending(a => a.Action) : entries.OrderBy(a => a.Action),
+            "created" => desc ? entries.OrderByDescending(a => a.CreatedAt) : entries.OrderBy(a => a.CreatedAt),
+            _ => entries.OrderByDescending(a => a.Id),
+        };
 
         var total = await entries.CountAsync(ct);
-        var items = await entries
-            .OrderByDescending(a => a.Id)
+        var items = await ordered.ThenByDescending(a => a.Id)
             .Skip((query.Page - 1) * query.PageSize).Take(query.PageSize)
             .Select(a => new AuditRow(
                 a.Id,

@@ -6,6 +6,7 @@ export interface MockRequest {
     query: URLSearchParams;
     body: unknown;
     headers: Headers;
+    credentials: RequestCredentials | undefined;
 }
 
 export interface MockReply {
@@ -16,8 +17,7 @@ export interface MockReply {
 type Handler = MockReply | ((request: MockRequest) => MockReply);
 
 /**
- * Replaces `fetch` with a route table keyed `"METHOD /path"` (query string ignored; the legacy `/server/index.php?action=x`
- * is keyed `"POST action:x"`). Unmatched requests fail the test loudly. Returns the recorded calls.
+ * Replaces `fetch` with a route table keyed `"METHOD /path"` (query string ignored). Unmatched requests fail the test loudly. Returns the recorded calls.
  */
 export const mockFetch = (routes: Record<string, Handler>) => {
     const calls: MockRequest[] = [];
@@ -27,15 +27,16 @@ export const mockFetch = (routes: Record<string, Handler>) => {
         vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
             const url = new URL(String(input), 'http://localhost');
             const method = (init?.method ?? 'GET').toUpperCase();
-            const action = url.searchParams.get('action');
-            const key = action ? `${method} action:${action}` : `${method} ${url.pathname}`;
+            const key = `${method} ${url.pathname}`;
 
             const request: MockRequest = {
                 method,
                 path: url.pathname,
                 query: url.searchParams,
-                body: typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined,
+                // JSON bodies are parsed; an upload (API-06) is recorded as the FormData itself.
+                body: typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : init?.body instanceof FormData ? init.body : undefined,
                 headers: new Headers(init?.headers),
+                credentials: init?.credentials,
             };
             calls.push(request);
 
@@ -51,5 +52,10 @@ export const mockFetch = (routes: Record<string, Handler>) => {
 
     return calls;
 };
+
+/** A paged list answer (`{ items, page, pageSize, total }`, API-01); `total` defaults to the number of items given. */
+export const paged = <T>(items: T[], { total = items.length, page = 1, pageSize = 50 }: { total?: number; page?: number; pageSize?: number } = {}): MockReply => ({
+    body: { items, page, pageSize, total },
+});
 
 export const problem = (status: number, detail: string, code: string): MockReply => ({ status, body: { detail, code, status } });

@@ -1,33 +1,44 @@
-import { useCallback, useEffect, useState } from 'react';
+import { workModeLabel } from '../lib/workModes';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useLocation } from 'react-router-dom';
-import { ArrowLeft, Bookmark, Check, CheckCircle2, AlertCircle, AlertTriangle, ExternalLink, type LucideIcon } from 'lucide-react';
+import { ArrowLeft, Bookmark, Check, CheckCircle2, AlertCircle, AlertTriangle, ExternalLink, Printer, type LucideIcon } from 'lucide-react';
 import Button from '../components/ui/Button';
 import Dialog from '../components/ui/Dialog';
 import CompanyAvatar from '../components/ui/CompanyAvatar';
 import Skeleton from '../components/ui/Skeleton';
 import { ErrorState } from '../components/ui/States';
-import { useLoginPrompt, useToast } from '../providers/AppProviders';
+import { useLoginPrompt } from '../providers/AppProviders';
+import { useToast } from '../components/ui/Toast';
 import useDocumentTitle from '../hooks/useDocumentTitle';
-import { api } from '../lib/api';
-import { useSession } from '../lib/auth';
-import { cx, daysLeft, formatDate, isExpired, toLines } from '../lib/format';
-import type { Job, JobStatusFlags } from '../types/api';
+import useJsonLd from '../hooks/useJsonLd';
+import ShareButton from '../components/jobs/ShareButton';
+import RichText, { InlineText } from '../components/ui/RichText';
+import { listItems, type Inline } from '../lib/richText';
+import { buildJobPostingLd } from '../lib/jobPosting';
+import { rest } from '../lib/api';
+import { homePathFor, useSession } from '../lib/auth';
+import { cx, daysLeft, formatDate, isExpired, isPublicJob } from '../lib/format';
+import type { Job } from '../types/api';
+import { fetchJob, setJobSaved } from '../lib/jobs';
+import * as schemas from '../lib/apiSchemas';
+import { jobIdFromSlug, jobPath } from '../lib/jobUrl';
+import { rememberJob } from '../lib/recentJobs';
 
 type ResultType = 'success' | 'error' | 'warning';
 
-const Tile = ({ label, value, tone = 'neutral' }: { label: string; value?: string | null; tone?: 'neutral' | 'warn' }) => (
+const Tile = ({ label, value, tone = 'neutral' }: { label: ReactNode; value?: string | null; tone?: 'neutral' | 'warn' }) => (
     <div className={cx('rounded-2xl px-4 py-3.5', tone === 'warn' ? 'bg-warn-soft text-warn-ink' : 'bg-sunken text-ink')}>
         <p className={cx('text-xs', tone === 'warn' ? 'text-warn-ink' : 'text-muted')}>{label}</p>
         <p className="tnum mt-0.5 text-base font-bold">{value || 'Thoả thuận'}</p>
     </div>
 );
 
-const Bullets = ({ title, items }: { title: string; items: string[] }) =>
+const Bullets = ({ title, items }: { title: string; items: Inline[][] }) =>
     items.length > 0 && (
         <section className="mt-9">
             <h2 className="mb-3 text-2xl">{title}</h2>
             <ul className="list-disc space-y-2 pl-6 marker:text-muted">
-                {items.map((item, index) => <li key={index} className="reading pl-1 text-muted">{item}</li>)}
+                {items.map((item, index) => <li key={index} className="reading pl-1 text-muted"><InlineText parts={item} /></li>)}
             </ul>
         </section>
     );
@@ -41,7 +52,7 @@ const Fact = ({ label, value }: { label: string; value?: string | null }) =>
     ) : null;
 
 const DetailSkeleton = () => (
-    <div className="mx-auto max-w-[1200px] px-4 py-8 md:px-12" role="status" aria-label="Đang tải việc làm">
+    <div className="mx-auto min-h-svh max-w-page px-page py-8" role="status" aria-label="Đang tải việc làm">
         <Skeleton className="mb-4 h-12 w-2/3" />
         <Skeleton className="mb-6 h-5 w-40" />
         <div className="mb-8 grid grid-cols-2 gap-3 md:grid-cols-4">{[0, 1, 2, 3].map((key) => <Skeleton key={key} className="h-[72px] rounded-2xl" />)}</div>
@@ -54,9 +65,11 @@ const RESULT_TONE: Record<ResultType, string> = { success: 'bg-success-soft text
 const RESULT_TITLE: Record<ResultType, string> = { success: 'Ứng tuyển thành công', error: 'Có lỗi xảy ra', warning: 'Bạn đã ứng tuyển rồi' };
 
 const JobDetail = () => {
-    const { id } = useParams();
+    const params = useParams();
     const navigate = useNavigate();
     const location = useLocation();
+    // /jobs/:id (old links) or /viec-lam/:slug. '0' is no job: an address without a number gets the not-found page, never the job list.
+    const id = params.id ?? jobIdFromSlug(params.slug ?? '') ?? '0';
     const session = useSession();
     const requireLogin = useLoginPrompt();
     const toast = useToast();
@@ -69,49 +82,95 @@ const JobDetail = () => {
     const [result, setResult] = useState<{ type: ResultType; message: string } | null>(null);
 
     useDocumentTitle(job?.title);
+    // UI-09: schema.org JobPosting for search engines; only for a job that can still be applied to, and never for the not-found state.
+    const pageUrl = job ? `${window.location.origin}${jobPath(job)}` : '';
+    useJsonLd(job && !isExpired(job.deadline) && isPublicJob(job) ? buildJobPostingLd(job, pageUrl) : null);
+
+    // NEW-60: only a seeker (or a visitor, who is asked to sign in) is offered Apply / Save. Employers and admins get a note instead; the API refuses them too (RequireRole).
+    const otherRole = session.isLoggedIn && session.role !== 'user' ? session.role : null;
 
     const load = useCallback(async () => {
         setJob(undefined);
         setError('');
-        const response = await api<Job>('get-job', { query: { id } });
+        const response = await fetchJob(id);
 
-        if (!response.success || !response.data) {
+        if (!response.job) {
             setJob(null);
             setError(response.status === 404 ? 'Không tìm thấy công việc này. Có thể tin đã bị gỡ.' : response.message || 'Không tải được công việc.');
             return;
         }
-        setJob(response.data);
+        setJob(response.job);
     }, [id]);
 
     useEffect(() => { void load(); }, [load]);
 
+    // FEAT-15: "recently viewed", kept in this browser
     useEffect(() => {
-        if (!session.isLoggedIn) { setApplied(false); setSaved(false); return undefined; }
+        if (job && job.id === Number(id)) rememberJob(job);
+    }, [job, id]);
+
+    // NEW-114d: move to the canonical address. A first visit is remembered in the state, because replacing the entry gives it a key and "back" would leave the site.
+    useEffect(() => {
+        if (!job || job.id !== Number(id) || location.pathname === jobPath(job)) return;
+        const state = location.key === 'default' ? { direct: true } : (location.state as unknown);
+        void navigate({ pathname: jobPath(job), search: location.search, hash: location.hash }, { replace: true, state });
+    }, [job, id, location, navigate]);
+
+    // FEAT-17: paper is white, so a page shown dark is printed light (Ctrl+P too, not only the button).
+    useEffect(() => {
+        const root = document.documentElement;
+        let before: string | undefined;
+        const light = () => {
+            before = root.dataset['theme'];
+            root.dataset['theme'] = 'light';
+        };
+        const restore = () => {
+            if (before === undefined) delete root.dataset['theme'];
+            else root.dataset['theme'] = before;
+        };
+        window.addEventListener('beforeprint', light);
+        window.addEventListener('afterprint', restore);
+        return () => {
+            window.removeEventListener('beforeprint', light);
+            window.removeEventListener('afterprint', restore);
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!pageUrl) return undefined;
+        const link = document.head.appendChild(Object.assign(document.createElement('link'), { rel: 'canonical', href: pageUrl }));
+        return () => link.remove();
+    }, [pageUrl]);
+
+    useEffect(() => {
+        if (!session.isLoggedIn || otherRole) { setApplied(false); setSaved(false); return undefined; }
         let cancelled = false;
-        void api<JobStatusFlags>('check-job-status', { auth: true, query: { job_id: id } }).then((status) => {
-            if (!cancelled && status.success && status.data) { setApplied(status.data.applied); setSaved(status.data.saved); }
+        void rest(`/me/jobs/${Number(id)}/state`, { schema: schemas.jobState }).then((status) => {
+            if (!cancelled && status.ok && status.data) { setApplied(status.data.applied); setSaved(status.data.saved); }
         });
         return () => { cancelled = true; };
-    }, [id, session.isLoggedIn]);
+    }, [id, session.isLoggedIn, otherRole]);
 
     const handleSave = async () => {
+        if (otherRole) return;
         if (!requireLogin('để lưu việc làm')) return;
         const next = !saved;
         setSaved(next);
-        const response = await api(next ? 'save-job' : 'unsave-job', { method: 'POST', auth: true, body: { job_id: Number(id) } });
-        if (!response.success) { setSaved(!next); toast(response.message || 'Không thể cập nhật việc làm đã lưu.', 'error'); return; }
+        const response = await setJobSaved(Number(id), next);
+        if (!response.ok) { setSaved(!next); toast(response.message || 'Không thể cập nhật việc làm đã lưu.', 'error'); return; }
         toast(next ? 'Đã lưu việc làm' : 'Đã bỏ lưu việc làm');
     };
 
     const handleApply = async () => {
+        if (otherRole) return;
         if (applied) return setResult({ type: 'warning', message: 'Bạn đã ứng tuyển công việc này rồi.' });
         if (!requireLogin('để ứng tuyển')) return;
 
         setApplying(true);
-        const response = await api('apply-job', { method: 'POST', auth: true, body: { job_id: Number(id) } });
+        const response = await rest(`/jobs/${Number(id)}/applications`, { method: 'POST' });
         setApplying(false);
 
-        if (response.success) {
+        if (response.ok) {
             setApplied(true);
             setResult({ type: 'success', message: 'Nhà tuyển dụng sẽ xem hồ sơ và liên hệ với bạn sớm.' });
         } else {
@@ -119,14 +178,14 @@ const JobDetail = () => {
         }
     };
 
-    const goBack = () => (location.key !== 'default' ? navigate(-1) : navigate('/jobs'));
+    const goBack = () => (location.key !== 'default' && !(location.state as { direct?: boolean } | null)?.direct ? navigate(-1) : navigate('/jobs'));
 
     if (job === undefined) return <DetailSkeleton />;
     if (job === null) {
         return (
-            <div className="mx-auto max-w-[1200px] px-4 py-16 md:px-12">
+            <div className="mx-auto max-w-page px-page py-16">
                 <ErrorState message={error} onRetry={error.includes('Không tìm thấy') ? undefined : load} />
-                <p className="text-center"><Button as={Link} to="/jobs" variant="outline">Xem việc làm khác</Button></p>
+                <p className="text-center"><Button as={Link} to="/jobs" variant="secondary">Xem việc làm khác</Button></p>
             </div>
         );
     }
@@ -146,19 +205,28 @@ const JobDetail = () => {
     );
 
     const saveButton = (iconOnly: boolean) => (
-        <Button variant="outline" size={iconOnly ? 'icon' : 'lg'} onClick={handleSave} aria-pressed={saved} aria-label={iconOnly ? (saved ? 'Bỏ lưu việc làm' : 'Lưu việc làm') : undefined} className="border-2">
+        <Button variant="secondary" size={iconOnly ? 'icon' : 'lg'} onClick={handleSave} aria-pressed={saved} aria-label={iconOnly ? (saved ? 'Bỏ lưu việc làm' : 'Lưu việc làm') : undefined} className="border-2">
             <Bookmark className={cx('size-5', saved && 'fill-ink')} aria-hidden="true" />
             {!iconOnly && (saved ? 'Đã lưu' : 'Lưu việc làm')}
         </Button>
     );
 
     return (
-        <div className="mx-auto max-w-[1200px] px-4 pb-32 pt-6 md:px-12 md:pt-8 lg:pb-16">
-            <div className="grid items-start gap-6 lg:grid-cols-[1fr_340px]">
-                <article className="rounded-[28px] border border-line bg-surface p-5 sm:p-9">
-                    <button type="button" onClick={goBack} className="mb-4 inline-flex items-center gap-1.5 rounded-md text-sm font-semibold text-ember-deep focus-ring hover:underline">
-                        <ArrowLeft className="size-4" aria-hidden="true" />Quay lại kết quả
-                    </button>
+        <div data-print-job className={cx('mx-auto max-w-page px-page pt-6 md:pt-8 print:p-0', otherRole ? 'pb-16' : 'pb-32 lg:pb-16')}>
+            <div className="grid items-start gap-6 lg:grid-cols-[1fr_340px] print:block">
+                <article className="rounded-[28px] border border-line bg-surface p-5 sm:p-9 print:border-0 print:p-0">
+                    <div data-no-print className="mb-4 flex items-center justify-between gap-3">
+                        <button type="button" onClick={goBack} className="inline-flex min-h-11 items-center gap-1.5 rounded-md text-sm font-semibold text-ember-deep focus-ring hover:underline">
+                            <ArrowLeft className="size-4" aria-hidden="true" />Quay lại kết quả
+                        </button>
+                        <div className="flex items-center gap-1">
+                            <Button variant="ghost" size="md" onClick={() => window.print()} aria-label="In tin tuyển dụng">
+                                <Printer className="size-4" aria-hidden="true" />
+                                <span className="hidden sm:inline">In tin</span>
+                            </Button>
+                            <ShareButton title={job.title} text={`${job.title} · ${job.company}`} url={pageUrl} />
+                        </div>
+                    </div>
 
                     <div className="flex items-start gap-4">
                         <CompanyAvatar name={job.company} logo={job.logo} size="lg" className="hidden sm:flex" />
@@ -172,11 +240,13 @@ const JobDetail = () => {
                         <Tile label="Mức lương" value={job.salary} />
                         <Tile label="Địa điểm" value={job.location} />
                         <Tile label="Hình thức" value={job.work_type || 'Full-time'} />
-                        <Tile tone="warn" label={!job.deadline ? 'Hạn nộp' : expired ? 'Hạn nộp · đã hết hạn' : `Hạn nộp · còn ${left} ngày`} value={deadlineText} />
+                        {/* The countdown is left off paper, where it would be wrong the next day (FEAT-17). */}
+                        <Tile tone="warn" label={<>Hạn nộp{job.deadline && <span className="print:hidden">{expired ? ' · đã hết hạn' : ` · còn ${left} ngày`}</span>}</>} value={deadlineText} />
                     </div>
 
                     <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-4 border-y border-line py-5 md:grid-cols-4">
                         <Fact label="Cấp bậc" value={job.level} />
+                        <Fact label="Nơi làm việc" value={workModeLabel(job.work_mode)} />
                         <Fact label="Kinh nghiệm" value={job.experience} />
                         <Fact label="Số lượng" value={job.quantity ? `${job.quantity} người` : ''} />
                         <Fact label="Giới tính" value={job.gender} />
@@ -184,22 +254,34 @@ const JobDetail = () => {
 
                     <section className="mt-9">
                         <h2 className="mb-3 text-2xl">Mô tả công việc</h2>
-                        <p className="reading whitespace-pre-line text-muted">{job.description || 'Nhà tuyển dụng chưa cập nhật mô tả công việc.'}</p>
+                        <RichText text={job.description || 'Nhà tuyển dụng chưa cập nhật mô tả công việc.'} className="reading text-muted" />
                     </section>
 
-                    <Bullets title="Trách nhiệm công việc" items={toLines(job.responsibilities)} />
-                    <Bullets title="Yêu cầu" items={toLines(job.requirements)} />
-                    <Bullets title="Quyền lợi" items={toLines(job.benefits)} />
+                    <Bullets title="Trách nhiệm công việc" items={listItems(job.responsibilities)} />
+                    <Bullets title="Yêu cầu" items={listItems(job.requirements)} />
+                    <Bullets title="Quyền lợi" items={listItems(job.benefits)} />
+                    <p className="mt-8 hidden break-all border-t border-line pt-4 text-sm print:block">Xem và ứng tuyển tại: {pageUrl}</p>
                 </article>
 
-                <aside className="flex flex-col gap-4 lg:sticky lg:top-28">
-                    <div className="hidden rounded-[28px] border border-line bg-surface p-6 lg:block">
-                        <p className={cx('mb-4 text-sm', expired ? 'font-semibold text-danger' : 'text-muted')}>{remaining}</p>
-                        <div className="flex flex-col gap-3">
-                            {applyButton()}
-                            {saveButton(false)}
+                <aside className="flex flex-col gap-4 lg:sticky lg:top-28 print:static print:mt-6">
+                    {otherRole ? (
+                        <div data-no-print className="rounded-[28px] border border-line bg-surface p-6">
+                            <p className={cx('mb-3 text-sm', expired ? 'font-semibold text-danger' : 'text-muted')}>{remaining}</p>
+                            <p className="mb-4 font-semibold">{otherRole === 'employer' ? 'Bạn đang đăng nhập với tài khoản nhà tuyển dụng.' : 'Bạn đang đăng nhập với tài khoản quản trị.'}</p>
+                            <p className="mb-4 text-sm text-muted">Chỉ tài khoản người tìm việc mới ứng tuyển hoặc lưu việc làm được.</p>
+                            <Button as={Link} to={homePathFor(otherRole)} variant="secondary" size="lg" className="w-full">
+                                {otherRole === 'employer' ? 'Về trang nhà tuyển dụng' : 'Về trang quản trị'}
+                            </Button>
                         </div>
-                    </div>
+                    ) : (
+                        <div data-no-print className="hidden rounded-[28px] border border-line bg-surface p-6 lg:block">
+                            <p className={cx('mb-4 text-sm', expired ? 'font-semibold text-danger' : 'text-muted')}>{remaining}</p>
+                            <div className="flex flex-col gap-3">
+                                {applyButton()}
+                                {saveButton(false)}
+                            </div>
+                        </div>
+                    )}
 
                     <div className="rounded-[28px] border border-line bg-surface p-6">
                         <h2 className="font-sans text-base font-bold tracking-normal">Về công ty</h2>
@@ -218,12 +300,12 @@ const JobDetail = () => {
                     </div>
 
                     {related.length > 0 && (
-                        <div className="rounded-[28px] border border-line bg-surface p-6">
+                        <div data-no-print className="rounded-[28px] border border-line bg-surface p-6">
                             <h2 className="font-sans text-base font-bold tracking-normal">Việc làm liên quan</h2>
                             <ul className="mt-3 divide-y divide-line">
                                 {related.map((item) => (
                                     <li key={item.id}>
-                                        <Link to={`/jobs/${item.id}`} className="block rounded-md py-3 focus-ring hover:underline">
+                                        <Link to={jobPath(item)} className="block rounded-md py-3 focus-ring hover:underline">
                                             <span className="block text-[15px] font-semibold leading-snug">{item.title}</span>
                                             <span className="block text-[13px] text-muted">{item.company} · {item.location}</span>
                                             {item.salary && <span className="tnum mt-0.5 block text-[13px] font-semibold">{item.salary}</span>}
@@ -236,10 +318,12 @@ const JobDetail = () => {
                 </aside>
             </div>
 
-            <div className="glass fixed inset-x-0 bottom-0 z-40 flex items-center gap-3 border-x-0 border-b-0 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 lg:hidden">
-                {saveButton(true)}
-                {applyButton('flex-1')}
-            </div>
+            {!otherRole && (
+                <div className="glass fixed inset-x-0 bottom-0 z-40 flex items-center gap-3 border-x-0 border-b-0 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 lg:hidden" data-no-print>
+                    {saveButton(true)}
+                    {applyButton('flex-1')}
+                </div>
+            )}
 
             {result && (
                 <Dialog size="sm" onClose={() => setResult(null)} title={RESULT_TITLE[result.type]} description={result.message}>
@@ -249,7 +333,7 @@ const JobDetail = () => {
                             <div className="mt-2 flex flex-col gap-3">
                                 <span className={cx('flex size-14 items-center justify-center rounded-2xl', RESULT_TONE[result.type])}><Icon className="size-7" aria-hidden="true" /></span>
                                 {result.type === 'success' && <Button as={Link} to="/applications" size="lg">Xem đơn ứng tuyển</Button>}
-                                <Button variant={result.type === 'success' ? 'outline' : 'primary'} size="lg" onClick={() => setResult(null)}>Đóng</Button>
+                                <Button variant={result.type === 'success' ? 'secondary' : 'primary'} size="lg" onClick={() => setResult(null)}>Đóng</Button>
                             </div>
                         );
                     })()}

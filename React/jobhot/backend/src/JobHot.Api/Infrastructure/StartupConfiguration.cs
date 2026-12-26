@@ -24,7 +24,10 @@ public enum StartupChecks
     /// <summary>The operator commands (<c>admin create</c>) talk to the database and hash a password, nothing else.</summary>
     Operator = Database | HashKey,
 
-    Server = Database | HashKey | KeyRing | Mail,
+    /// <summary><c>ErrorTracking:Dsn</c>: empty (tracking off) or a usable https DSN, so a typo is found at start-up and not when the first error goes missing (DEP-22).</summary>
+    ErrorTracking = 16,
+
+    Server = Database | HashKey | KeyRing | Mail | ErrorTracking,
 }
 
 /// <summary>
@@ -44,6 +47,7 @@ public static class StartupConfiguration
         if (checks.HasFlag(StartupChecks.HashKey)) CheckHashKey(configuration, problems);
         if (checks.HasFlag(StartupChecks.KeyRing)) CheckKeyRing(configuration, problems);
         if (checks.HasFlag(StartupChecks.Mail)) CheckMail(configuration, problems);
+        if (checks.HasFlag(StartupChecks.ErrorTracking)) CheckErrorTracking(configuration, problems);
         return problems;
     }
 
@@ -170,6 +174,14 @@ public static class StartupConfiguration
             problems.Add($"{prefix}User is set but {prefix}Password ({Env("Password")}) is not.");
         else if (!string.IsNullOrEmpty(password) && Placeholders.LooksLikePlaceholder(password))
             problems.Add($"{prefix}Password ({Env("Password")}) is still a placeholder. Set the real one.");
+    }
+
+    private static void CheckErrorTracking(IConfiguration configuration, List<string> problems)
+    {
+        var dsn = configuration["ErrorTracking:Dsn"];
+        if (string.IsNullOrWhiteSpace(dsn)) return; // off is a valid choice
+        if (!JobHot.Api.ErrorTracking.SentryDsn.TryParse(dsn, out _, out var why))
+            problems.Add($"ErrorTracking:Dsn (environment variable ErrorTracking__Dsn) {why}. Copy the DSN of the project from the tracker (https://<key>@<host>/<project id>), or leave it empty to switch error tracking off.");
     }
 
     private static string? Pick(DbConnectionStringBuilder builder, params string[] keys)

@@ -5,6 +5,8 @@
 
 # build output
 /dist
+/dist-gallery
+/test-results
 /build
 /coverage
 *.tsbuildinfo
@@ -24,6 +26,9 @@ yarn-error.log*
 backend/**/bin/
 backend/**/obj/
 *.user
+
+# Uploaded files (CVs, avatars) written by LocalDiskFileStorage in Development
+App_Data/
 __pycache__/
 *.pyc
 
@@ -32,3 +37,6 @@ __pycache__/
 # deploy/ops.sh (DEP-09): per-environment secrets and the release history on the machine that deploys
 /deploy/*.env
 /deploy/.state/
+
+# pinned tools downloaded by scripts/secret-scan.sh and scripts/lint-workflows.sh
+/.cache/

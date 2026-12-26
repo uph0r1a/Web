@@ -37,7 +37,7 @@ export const ErrorState = ({ message = 'Không tải được dữ liệu.', onR
         </span>
         <h2 className="text-2xl">Có lỗi xảy ra</h2>
         <p className="mt-2 max-w-md text-[15px] leading-relaxed text-muted">{message}</p>
-        {onRetry && <Button variant="outline" className="mt-6" onClick={onRetry}>Thử lại</Button>}
+        {onRetry && <Button variant="secondary" className="mt-6" onClick={onRetry}>Thử lại</Button>}
     </div>
 );
 

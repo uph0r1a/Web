@@ -4,6 +4,10 @@
     <UserSecretsId>jobhot-api</UserSecretsId>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="JobHot.Api.Tests" />
+    <InternalsVisibleTo Include="JobHot.Api.Harness" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\JobHot.Application\JobHot.Application.csproj" />
     <ProjectReference Include="..\JobHot.Infrastructure\JobHot.Infrastructure.csproj" />
   </ItemGroup>

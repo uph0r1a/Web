@@ -22,8 +22,10 @@ Both slices exist twice, like every migrated slice: REST under `/api/v1` (what t
 3. **Enums and lengths are validated** (role `user|employer`, status `active|suspended`, job status `pending|active|closed`, name ≤ 100,
    title / company ≤ 200 …). A blank required field is a 400, never a silent write. A `PATCH` with nothing to change is a 400.
 4. **Deleting an employer closes their postings first, in the same transaction** (NEW-16: the foreign key would otherwise leave live
-   postings with no owner). Their applications and the candidates' own data are untouched. Deleting a posting removes its
-   applications (database cascade) — the admin dialog states how many; employers cannot do this (ADR 0003 rule 3), moderators can.
+   postings with no owner). Their applications and the candidates' own data are untouched. Since schema patch 004 (ADR 0008)
+   deleting an account or a posting is a **soft delete** (`deleted_at`): a posting is hidden and closed but its applications are kept (NEW-31), an
+   account is suspended, hidden and keeps its e-mail reserved. (Before 004 a posting's applications were removed by the database cascade.) The admin
+   dialog states how many applications are kept; employers can still delete a posting only while it has none (ADR 0003 rule 3), moderators can always.
 5. **Deleting a category keeps its jobs** (they lose the category; foreign key `SET NULL`), and the dialog says how many.
 6. REST lists are **paged and filtered on the server** (BUG-33); the legacy actions still return everything (the old contract has no paging).
    The `applicants` column of a legacy job row is now the real application count (the stored column was never updated, BUG-18).

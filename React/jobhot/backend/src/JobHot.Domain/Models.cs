@@ -1,6 +1,9 @@
 namespace JobHot.Domain;
 
-/// <summary>A job row as stored today (legacy schema, one row per posting). Timestamps are naive local times.</summary>
+/// <summary>
+/// A job posting. Timestamps are UTC for rows written since schema patch 004 (older rows keep the server-local time they were written with).
+/// <c>Salary</c> is the display text; <c>SalaryMin/Max</c> are whole units of <c>SalaryCurrency</c> (VND or USD) when the text could be understood.
+/// </summary>
 public sealed record Job(
     int Id,
     int? EmployerId,
@@ -29,7 +32,12 @@ public sealed record Job(
     JobStatus Status,
     DateTime? CreatedAt,
     string? CategoryName,
-    string? CategoryIcon);
+    string? CategoryIcon,
+    long? SalaryMin = null,
+    long? SalaryMax = null,
+    string SalaryCurrency = "VND",
+    bool SalaryNegotiable = false,
+    string? WorkMode = null);
 
 public sealed record RelatedJob(int Id, string Title, string Company, string? Salary, string Location);
 
@@ -116,7 +124,8 @@ public sealed record EmployerJobSummary(
     DateOnly? Deadline,
     DateTime? CreatedAt,
     string? CategoryName,
-    int ApplicationCount);
+    int ApplicationCount,
+    string? RejectReason = null);
 
 /// <summary>One application as the owning employer sees it. The avatar and the CV bytes are deliberately not included.</summary>
 public sealed record Applicant(
@@ -136,7 +145,13 @@ public sealed record Applicant(
     bool HasCv,
     string? CvName);
 
-public sealed record ApplicationCv(string? CvData, string? CvName);
+/// <summary>
+/// Where an applicant's CV is. <c>StorageKey</c> is set once the CV lives in file storage (the application's own snapshot, else the candidate's current CV).
+/// </summary>
+public sealed record ApplicationCv(string? StorageKey, string? ContentType, string? FileName);
+
+/// <summary>Metadata of a stored file, enough to serve it.</summary>
+public sealed record StoredFileInfo(string StorageKey, string ContentType, string OriginalName);
 
 // ---- administration ---------------------------------------------------------------------------------------------
 
@@ -158,7 +173,8 @@ public sealed record AdminJobRow(
     int ApplicationCount,
     int? CategoryId,
     string? CategoryName,
-    string? CategoryIcon);
+    string? CategoryIcon,
+    string? RejectReason = null);
 
 public sealed record AdminCategory(int Id, string Name, string? Icon, DateTime? CreatedAt, int JobCount);
 
@@ -199,9 +215,25 @@ public sealed record PasswordResetRecord(
 // ---- inbox + audit ----------------------------------------------------------------------------------------------
 
 /// <summary>A message from the public contact form. The sender's IP address is stored but never shown.</summary>
-public sealed record ContactMessageRow(int Id, string Name, string Email, string Message, DateTime? CreatedAt);
+public sealed record ContactMessageRow(int Id, string Name, string Email, string Message, DateTime? CreatedAt, string Status = ContactStatus.Unhandled, DateTime? ResolvedAt = null);
 
-public sealed record RatingRow(int Id, int Rating, string? Comment, DateTime? CreatedAt);
+/// <summary>Where a contact message stands in the administrators' inbox (NEW-179). Stored as these strings.</summary>
+public static class ContactStatus
+{
+    public const string Unhandled = "unhandled";
+    public const string InProgress = "in_progress";
+    public const string Resolved = "resolved";
+
+    public static readonly string[] All = [Unhandled, InProgress, Resolved];
+}
+
+public sealed record RatingRow(int Id, int Rating, string? Comment, DateTime? CreatedAt, bool Published = false);
+
+/// <summary>Where the work is done (FEAT-08); a posting may also leave it unsaid.</summary>
+public static class WorkModes
+{
+    public static readonly string[] All = ["onsite", "remote", "hybrid"];
+}
 
 /// <param name="Distribution">Number of ratings per star; index 0 = one star … index 4 = five stars.</param>
 public sealed record RatingSummary(int Count, double Average, IReadOnlyList<int> Distribution);

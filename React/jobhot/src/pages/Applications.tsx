@@ -1,45 +1,44 @@
+import { jobPath } from '../lib/jobUrl';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { FileText, Clock3, Eye, CheckCircle2, XCircle, HelpCircle, ArrowRight, type LucideIcon } from 'lucide-react';
+import { FileText, ArrowRight } from 'lucide-react';
+import { statusOf } from '../components/applications/status';
 import Button from '../components/ui/Button';
 import Chip from '../components/ui/Chip';
 import CompanyAvatar from '../components/ui/CompanyAvatar';
 import { JobListSkeleton } from '../components/ui/Skeleton';
 import { EmptyState, ErrorState } from '../components/ui/States';
 import useDocumentTitle from '../hooks/useDocumentTitle';
-import { api } from '../lib/api';
+import { rest } from '../lib/api';
+import Pagination from '../components/dashboard/Pagination';
 import type { AppliedJob } from '../types/api';
-import type { ChipTone } from '../components/ui/Chip';
 import { formatDate } from '../lib/format';
+import * as schemas from '../lib/apiSchemas';
 
-// Each status has a label AND an icon — colour is never the only signal.
-const STATUS: Record<string, { label: string; tone: ChipTone; icon: LucideIcon }> = {
-    new: { label: 'Đang chờ', tone: 'warn', icon: Clock3 },
-    reviewing: { label: 'Đang xét', tone: 'info', icon: Eye },
-    shortlisted: { label: 'Phù hợp', tone: 'success', icon: CheckCircle2 },
-    rejected: { label: 'Từ chối', tone: 'danger', icon: XCircle },
-};
-const UNKNOWN: { label: string; tone: ChipTone; icon: LucideIcon } = { label: 'Không rõ', tone: 'neutral', icon: HelpCircle };
+const PAGE_SIZE = 20;
 
 const Applications = () => {
     useDocumentTitle('Đơn ứng tuyển');
     const [items, setItems] = useState<AppliedJob[] | null>(null);
     const [error, setError] = useState('');
+    const [page, setPage] = useState(1);
+    const [total, setTotal] = useState(0);
 
     const load = useCallback(async () => {
         setError('');
         setItems(null);
-        const result = await api<AppliedJob[]>('get-applied-jobs', { auth: true });
-        if (result.success) setItems(Array.isArray(result.data) ? result.data : []);
+        const result = await rest('/me/applications', { schema: schemas.paged(schemas.application), query: { page, pageSize: PAGE_SIZE } });
+        if (result.ok) setTotal(result.data?.total ?? 0);
+        if (result.ok) setItems((result.data?.items ?? []).map((a) => ({ id: a.id, job_id: a.jobId, status: a.status, applied_at: a.appliedAt ?? undefined, title: a.title, company: a.company, logo: a.logo, location: a.location, salary: a.salary ?? undefined })));
         else { setItems([]); setError(result.message || 'Không tải được danh sách đơn.'); }
-    }, []);
+    }, [page]);
 
     useEffect(() => { void load(); }, [load]);
 
     return (
-        <div className="mx-auto max-w-[1200px] px-4 pb-16 pt-6 md:px-12 md:pt-10">
+        <div className="mx-auto max-w-page px-page pb-16 pt-6 md:pt-10">
             <h1 className="text-4xl md:text-5xl">Đơn ứng tuyển</h1>
-            {items && !error && <p className="tnum mt-2 text-muted">{items.length} đơn</p>}
+            {items && !error && <p className="tnum mt-2 text-muted">{total} đơn</p>}
 
             <div className="mt-6 max-w-4xl">
                 {items === null ? <JobListSkeleton count={3} /> : error ? (
@@ -51,7 +50,7 @@ const Applications = () => {
                 ) : (
                     <ul className="flex flex-col gap-3">
                         {items.map((item) => {
-                            const status = STATUS[item.status] ?? UNKNOWN;
+                            const status = statusOf(item.status);
                             const Icon = status.icon;
 
                             return (
@@ -66,7 +65,8 @@ const Applications = () => {
                                         {item.salary && <p className="tnum mt-2 text-base font-bold">{item.salary}</p>}
                                         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm text-muted">
                                             <span>Ứng tuyển ngày {formatDate(item.applied_at)}</span>
-                                            <Link to={`/jobs/${item.job_id}`} className="inline-flex items-center gap-1 rounded-md font-semibold text-ember-deep underline-offset-4 hover:underline focus-ring">Xem tin <ArrowRight className="size-4" aria-hidden="true" /></Link>
+                                            {item.status !== 'withdrawn' && <Link className="inline-flex min-h-11 items-center rounded-md font-semibold text-ember-deep underline-offset-4 hover:underline focus-ring" to={`/messages?application=${item.id}`}>Nhắn tin</Link>}
+                                            <Link to={jobPath({ id: item.job_id, title: item.title })} className="inline-flex min-h-11 items-center gap-1 rounded-md font-semibold text-ember-deep underline-offset-4 hover:underline focus-ring">Xem tin <ArrowRight className="size-4" aria-hidden="true" /></Link>
                                         </div>
                                     </div>
                                 </li>
@@ -74,6 +74,7 @@ const Applications = () => {
                         })}
                     </ul>
                 )}
+                {items && !error && <Pagination page={page} pageSize={PAGE_SIZE} total={total} onPage={setPage} />}
             </div>
         </div>
     );

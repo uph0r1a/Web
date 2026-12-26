@@ -4,6 +4,7 @@ import { PageHead, Panel, StatCard, LinkButton, BarRow } from '../dashboard/kit'
 import { ErrorState } from '../ui/States';
 import Skeleton from '../ui/Skeleton';
 import type { AdminStatsDto } from '../../types/rest';
+import ActivityChart from './ActivityChart';
 
 export type AdminTabId = 'overview' | 'users' | 'jobs' | 'categories' | 'messages' | 'ratings' | 'audit';
 
@@ -48,6 +49,10 @@ const OverviewTab = ({ stats, error, onRetry, onTab }: OverviewTabProps) => {
                 {cards.map((card) => (
                     <StatCard key={card.label} {...card} />
                 ))}
+            </div>
+
+            <div className="mb-4">
+                <ActivityChart />
             </div>
 
             <div className="grid gap-4 xl:grid-cols-2">

@@ -2,18 +2,18 @@
 // repositories (Fakes.cs) and a few /__test/* hooks. Keep the two in step when the real Program.cs changes.
 using System.Text.Encodings.Web;
 using JobHot.Api.Endpoints;
+using JobHot.Api.ErrorTracking;
 using JobHot.Api.Infrastructure;
-using JobHot.Api.Legacy;
 using JobHot.Application.Abstractions;
 using JobHot.Application.Admin;
 using JobHot.Application.Auth;
 using JobHot.Application.Categories;
 using JobHot.Application.Employer;
 using JobHot.Application.Feedback;
+using JobHot.Application.Files;
 using JobHot.Application.Jobs;
 using JobHot.Application.Seeker;
 using JobHot.Harness;
-using Microsoft.AspNetCore.Authentication.BearerToken;
 using Microsoft.AspNetCore.DataProtection;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -41,13 +41,21 @@ builder.Services.AddScoped<CategoryQueryService>();
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<AccountAccessService>();
 builder.Services.AddScoped<SeekerService>();
+builder.Services.AddScoped<JobHot.Application.Account.AccountService>();
+builder.Services.AddSingleton<JobHot.Application.Account.IAccountRepository, FakeAccounts>();
 builder.Services.AddScoped<EmployerService>();
 builder.Services.AddScoped<FeedbackService>();
+builder.Services.AddScoped<JobHot.Application.Billing.BillingService>();
+builder.Services.AddScoped<JobHot.Application.Alerts.SavedSearchService>();
 builder.Services.AddScoped<AdminService>();
 builder.Services.AddScoped<PasswordResetService>();
+builder.Services.AddScoped<FileStore>();
+builder.Services.AddScoped<AccountFileService>();
+builder.Services.AddScoped<AvatarService>();
 builder.Services.AddSingleton<ISecretGenerator, CryptoSecretGenerator>();
 builder.Services.AddSingleton<PasswordTimingDecoy>();
 builder.Services.AddFakes();
+builder.Services.AddJobHotErrorTracking(configuration); // as Program.cs: without it /client-errors answers 500 and is described as taking an IErrorReporter
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<AccessTokenIssuer>();
@@ -59,9 +67,8 @@ if (configuration["DataProtection:KeysPath"] is { Length: > 0 } keysPath)
     dataProtection.PersistKeysToFileSystem(new DirectoryInfo(keysPath));
 }
 
-builder.Services
-    .AddAuthentication(BearerTokenDefaults.AuthenticationScheme)
-    .AddBearerToken();
+// Bearer header for scripts and tests; the browser front end uses the HttpOnly session cookie instead (SEC-10, SessionCookie.cs).
+builder.Services.AddJobHotAuthentication();
 
 // Roles are checked per endpoint with RequireRole(...), which asks the database — see CurrentUser.cs.
 builder.Services.AddAuthorization();
@@ -82,6 +89,7 @@ app.UseJobHotExceptionHandler();
 if (!app.Environment.IsDevelopment()) app.UseHsts();
 app.UseApiSecurityHeaders();
 app.UseJobHotCors();
+app.UseJobHotCsrfGuard();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
@@ -89,9 +97,17 @@ app.UseAuthorization();
 app.MapHealthChecks("/health/live", new() { Predicate = _ => false });
 app.MapHealthChecks("/health/ready", new() { Predicate = check => check.Tags.Contains("ready") });
 app.MapV1();
-app.MapLegacy();
+app.MapJobHotOpenApi(configuration, app.Environment); // MIG-02 (the real Program.cs does the same)
 
 app.MapGet("/__test/codes", (Store s) => { lock (s.Gate) return s.SentCodes.Select(c => new { c.To, c.Code }).ToList(); });
+// FEAT-15: the digest runs as a command in production; here it runs into a list, and a job can appear between two runs.
+app.MapPost("/__test/job-alerts", async (JobHot.Application.Alerts.SavedSearchService service, CancellationToken ct) =>
+{
+    var mailer = new CollectingMailer();
+    await service.SendDigestsAsync(mailer, _ => { }, ct);
+    return mailer.Mails;
+});
+app.MapPost("/__test/job", (Store s, string title, string level, long? salary) => { lock (s.Gate) { var id = ++s.NextJobId; s.Jobs.Add(new FakeJob { Id = id, EmployerId = 2, CategoryId = 1, Title = title, Company = "ACME", Level = level, SalaryMin = salary, SalaryMax = salary, Status = JobHot.Domain.JobStatus.Active }); return id; } });
 app.MapGet("/__test/resets", (Store s) => { lock (s.Gate) return s.Resets.Select(r => new { r.Id, r.Email, r.Attempts, used = r.UsedAt != null, verified = r.VerifiedAt != null, r.OtpHash, r.ResetTokenHash }).ToList(); });
 // Moves every stored reset timestamp into the past, standing in for waiting (cool-down, hourly cap, expiry).
 app.MapGet("/__test/age", (Store s, int seconds) => { lock (s.Gate) foreach (var r in s.Resets) { r.CreatedAt = r.CreatedAt.AddSeconds(-seconds); r.OtpExpiresAt = r.OtpExpiresAt.AddSeconds(-seconds); if (r.ResetExpiresAt is { } e) r.ResetExpiresAt = e.AddSeconds(-seconds); } return "ok"; });
@@ -103,3 +119,14 @@ app.Run();
 
 // Exposed for WebApplicationFactory-based integration tests.
 public partial class Program;
+
+internal sealed class CollectingMailer : JobHot.Application.Alerts.IJobAlertMailer
+{
+    public List<object> Mails { get; } = [];
+
+    public Task SendAsync(string toEmail, string toName, IReadOnlyList<JobHot.Application.Alerts.AlertSection> sections, CancellationToken ct)
+    {
+        Mails.Add(new { to = toEmail, sections = sections.Select(x => new { x.Label, jobs = x.Jobs.Select(j => j.Title).ToList(), x.UnsubscribePath }).ToList() });
+        return Task.CompletedTask;
+    }
+}

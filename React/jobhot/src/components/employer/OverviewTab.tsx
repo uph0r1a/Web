@@ -5,9 +5,9 @@ import { ErrorState } from '../ui/States';
 import Skeleton from '../ui/Skeleton';
 import { useRest } from '../../hooks/useRest';
 import { formatDate } from '../../lib/format';
-import type { Paged } from '../../lib/api';
-import type { Applicant, EmployerJobSummary, EmployerSummary } from '../../types/rest';
+import type { EmployerSummary } from '../../types/rest';
 import { CandidateStatusChip, JobStatusChip } from './constants';
+import * as schemas from '../../lib/apiSchemas';
 
 interface OverviewTabProps {
     summary: EmployerSummary | undefined;
@@ -20,8 +20,8 @@ interface OverviewTabProps {
 }
 
 const OverviewTab = ({ summary, summaryError, onRetrySummary, onJobs, onCandidates, version }: OverviewTabProps) => {
-    const jobs = useRest<Paged<EmployerJobSummary>>('/employer/jobs', { page: 1, pageSize: 3, v: version });
-    const applicants = useRest<Paged<Applicant>>('/employer/applications', { page: 1, pageSize: 4, v: version });
+    const jobs = useRest('/employer/jobs', schemas.paged(schemas.employerJobSummary), { page: 1, pageSize: 3, v: version });
+    const applicants = useRest('/employer/applications', schemas.paged(schemas.applicant), { page: 1, pageSize: 4, v: version });
 
     if (summaryError) return <ErrorState message={summaryError} onRetry={onRetrySummary} className="rounded-card border border-line bg-surface" />;
 

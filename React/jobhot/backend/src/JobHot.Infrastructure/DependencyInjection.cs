@@ -1,11 +1,16 @@
 using System.Security.Cryptography;
 using JobHot.Application.Abstractions;
+using JobHot.Application.Billing;
+using JobHot.Infrastructure.Billing;
+using JobHot.Application.Files;
+using JobHot.Infrastructure.Files;
 using JobHot.Infrastructure.Email;
 using JobHot.Infrastructure.Persistence;
 using JobHot.Infrastructure.Security;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using MySqlConnector;
@@ -37,16 +42,30 @@ public static class DependencyInjection
             .UseMySql(builder.ConnectionString, serverVersion, mysql => mysql.EnableRetryOnFailure(maxRetryCount: 3))
             .UseQueryTrackingBehavior(QueryTrackingBehavior.TrackAll));
 
+        services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<IJobRepository, EfJobRepository>();
         services.AddScoped<ICategoryRepository, EfCategoryRepository>();
         services.AddScoped<IUserRepository, EfUserRepository>();
         services.AddScoped<ISavedJobRepository, EfSavedJobRepository>();
+        services.AddScoped<JobHot.Application.Alerts.ISavedSearchRepository, EfSavedSearchRepository>();
+        services.AddScoped<JobHot.Application.Companies.ICompanyRepository, EfCompanyRepository>();
+        services.AddScoped<JobHot.Application.Companies.CompanyService>();
+        services.AddSingleton<JobHot.Application.Alerts.IJobAlertMailer, JobAlertMailer>();
         services.AddScoped<IApplicationRepository, EfApplicationRepository>();
+        services.AddScoped<IMessageRepository, EfMessageRepository>();
+        services.AddScoped<IBillingRepository, EfBillingRepository>();
+        services.Configure<BillingOptions>(configuration.GetSection(BillingOptions.Section));
+        services.AddHttpClient<IPaymentGateway, StripeGateway>(client => client.Timeout = TimeSpan.FromSeconds(10));
         services.AddScoped<IEmployerRepository, EfEmployerRepository>();
         services.AddScoped<IFeedbackRepository, EfFeedbackRepository>();
         services.AddScoped<IAdminRepository, EfAdminRepository>();
         services.AddScoped<IPasswordResetRepository, EfPasswordResetRepository>();
         services.AddScoped<IAuditLog, EfAuditLog>();
+        services.AddScoped<JobHot.Application.Account.IAccountRepository, EfAccountRepository>();
+        services.AddScoped<IFileCatalog, EfFileCatalog>();
+
+        // File bytes (CVs, avatars) live on disk, not in database rows. Production needs `Storage:Path` on a persistent volume.
+        services.AddSingleton<IFileStorage>(new LocalDiskFileStorage(ResolveStoragePath(configuration, environment)));
 
         services.AddSingleton<IPasswordService, BCryptPasswordService>();
         services.AddSingleton<IHasher>(new HmacHasher(ResolveHashKey(configuration, environment)));
@@ -63,6 +82,21 @@ public static class DependencyInjection
         services.AddHealthChecks().AddCheck<DatabaseHealthCheck>("database", tags: ["ready"]);
 
         return services;
+    }
+
+    /// <summary>
+    /// <c>Storage:Path</c> is the directory for uploaded files. Development defaults to <c>App_Data/files</c> next to the application (git-ignored);
+    /// anywhere else it must be set explicitly, because a default inside the container would silently lose every upload on the next deploy.
+    /// </summary>
+    private static string ResolveStoragePath(IConfiguration configuration, IHostEnvironment environment)
+    {
+        var configured = configuration["Storage:Path"];
+        if (!string.IsNullOrWhiteSpace(configured)) return configured;
+
+        if (environment.IsDevelopment()) return Path.Combine(environment.ContentRootPath, "App_Data", "files");
+
+        throw new InvalidOperationException(
+            "Configuration 'Storage:Path' is not set. Point it at a persistent volume (Storage__Path environment variable); uploaded CVs and avatars are stored there.");
     }
 
     /// <summary>

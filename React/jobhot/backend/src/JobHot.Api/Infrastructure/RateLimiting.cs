@@ -26,35 +26,26 @@ public enum RequestClass
 
     /// <summary>Public job search / listing.</summary>
     Search,
+
+    /// <summary>The anonymous browser error report (DEP-22).</summary>
+    ClientError,
 }
 
 public static class RateLimiting
 {
-    private static readonly string[] OtpActions = ["forgot-password", "verify-otp", "reset-password"];
-
     public static RequestClass Classify(HttpRequest request)
     {
         var path = request.Path.Value ?? string.Empty;
         if (path.StartsWith("/api/v1/auth/password-reset", StringComparison.OrdinalIgnoreCase)) return RequestClass.Otp;
         if (path.Equals("/api/v1/auth/register", StringComparison.OrdinalIgnoreCase)) return RequestClass.Register;
         if (path.StartsWith("/api/v1/auth/", StringComparison.OrdinalIgnoreCase)) return RequestClass.Auth;
+        // FEAT-06: these check a password or a code, so they share the sign-in bucket (SEC-06).
+        if (path.StartsWith("/api/v1/me/account/", StringComparison.OrdinalIgnoreCase) && !HttpMethods.IsGet(request.Method)) return RequestClass.Auth;
         if (path.Equals("/api/v1/contact", StringComparison.OrdinalIgnoreCase)) return RequestClass.Contact;
         if (path.Equals("/api/v1/ratings", StringComparison.OrdinalIgnoreCase)) return RequestClass.Rating;
         if (path.Equals("/api/v1/jobs", StringComparison.OrdinalIgnoreCase)) return RequestClass.Search;
-
-        if (!path.Equals("/index.php", StringComparison.OrdinalIgnoreCase)) return RequestClass.General;
-
-        var action = request.Query["action"].ToString();
-        if (OtpActions.Contains(action, StringComparer.Ordinal)) return RequestClass.Otp;
-        return action switch
-        {
-            "login" => RequestClass.Auth,
-            "register" => RequestClass.Register,
-            "contact" => RequestClass.Contact,
-            "submit-rating" => RequestClass.Rating,
-            "get-jobs" => RequestClass.Search,
-            _ => RequestClass.General,
-        };
+        if (path.Equals("/api/v1/client-errors", StringComparison.OrdinalIgnoreCase)) return RequestClass.ClientError;
+        return RequestClass.General;
     }
 
     /// <summary>The per-minute window of a class, with the bucket it counts in. Sign-in, sign-up and the password-reset steps share one
@@ -74,6 +65,7 @@ public static class RateLimiting
         RequestClass.Register => ("Register", settings.RegisterPermitsPerHour),
         RequestClass.Contact => ("Contact", settings.ContactPermitsPerHour),
         RequestClass.Rating => ("Rating", settings.RatingPermitsPerHour),
+        RequestClass.ClientError => ("ClientError", settings.ClientErrorPermitsPerHour),
         _ => null,
     };
 

@@ -39,6 +39,15 @@ public sealed class QueuedEmailSender(EmailQueue queue, IOptions<SmtpOptions> op
     public Task SendPasswordResetCodeAsync(string toEmail, string code, CancellationToken ct) =>
         Enqueue(EmailTemplates.PasswordResetCode(toEmail, code));
 
+    public Task SendEmailChangeCodeAsync(string toEmail, string code, CancellationToken ct) =>
+        Enqueue(EmailTemplates.EmailChangeCode(toEmail, code));
+
+    public Task SendEmailChangedNoticeAsync(string toEmail, CancellationToken ct) =>
+        Enqueue(EmailTemplates.EmailChanged(toEmail));
+
+    public Task SendJobRejectedAsync(string toEmail, string jobTitle, string reason, CancellationToken ct) =>
+        Enqueue(EmailTemplates.JobRejected(toEmail, jobTitle, reason));
+
     private Task Enqueue(EmailMessage message)
     {
         if (!queue.TryEnqueue(message)) logger.LogWarning("E-mail queue is full; a message was dropped.");

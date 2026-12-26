@@ -17,13 +17,14 @@ public sealed record CategoryCommand(string? Name, string? Icon);
 /// be promoted to administrator through this API. Every successful write is appended to the audit trail (SEC-19) with the
 /// acting administrator, a snapshot of the target and the fields changed (never their values, except role and status).
 /// </summary>
-public sealed class AdminService(IAdminRepository admin, IAuditLog audit, TimeProvider clock)
+public sealed record ActivityMonth(string Month, int Users, int Jobs, int Applications);
+
+public sealed class AdminService(IAdminRepository admin, IAuditLog audit, TimeProvider clock, IEmailSender email)
 {
     public const int MaxPageSize = 100;
-    public const string DefaultCategoryIcon = "📂";
+    public const string DefaultCategoryIcon = CategoryIcons.Default;
 
     private const int MaxCategoryNameLength = 100;
-    private const int MaxCategoryIconLength = 10; // VARCHAR(10)
 
     private static readonly Error UserNotFound = new(ErrorKind.NotFound, "user.not_found", "Không tìm thấy người dùng.");
     private static readonly Error JobNotFound = new(ErrorKind.NotFound, "job.not_found", "Không tìm thấy tin tuyển dụng.");
@@ -32,14 +33,30 @@ public sealed class AdminService(IAdminRepository admin, IAuditLog audit, TimePr
     // ---- overview -----------------------------------------------------------------------------------------------
     public Task<AdminStats> GetStatsAsync(CancellationToken ct) => admin.GetStatsAsync(ct);
 
+    public const int ActivityMonths = 6;
+
+    /// <summary>The last six Vietnam-time months, oldest first, with zeros for quiet months.</summary>
+    public async Task<IReadOnlyList<ActivityMonth>> GetActivityAsync(CancellationToken ct)
+    {
+        var now = clock.GetUtcNow().UtcDateTime.AddHours(7);
+        var first = new DateTime(now.Year, now.Month, 1).AddMonths(1 - ActivityMonths);
+        var rows = await admin.GetMonthlyCountsAsync(first.AddHours(-7), ct);
+        return Enumerable.Range(0, ActivityMonths).Select(i =>
+        {
+            var month = first.AddMonths(i);
+            int Of(ActivityKind kind) => rows.Where(r => r.Kind == kind && r.Year == month.Year && r.Month == month.Month).Sum(r => r.Count);
+            return new ActivityMonth($"{month.Year:D4}-{month.Month:D2}", Of(ActivityKind.Users), Of(ActivityKind.Jobs), Of(ActivityKind.Applications));
+        }).ToList();
+    }
+
     // ---- users --------------------------------------------------------------------------------------------------
     /// <param name="page"><c>null</c> returns every match (the legacy contract has no paging).</param>
-    public Task<PagedResult<AdminUserRow>> ListUsersAsync(string? search, string? role, string? status, int? page, int? pageSize, CancellationToken ct)
+    public Task<PagedResult<AdminUserRow>> ListUsersAsync(string? search, string? role, string? status, int? page, int? pageSize, CancellationToken ct, AdminSort? sort = null)
     {
         UserRole? parsedRole = Input.Clean(role).ToLowerInvariant() switch { "user" => UserRole.User, "employer" => UserRole.Employer, _ => null };
         UserStatus? parsedStatus = Input.Clean(status).ToLowerInvariant() switch { "active" => UserStatus.Active, "suspended" => UserStatus.Suspended, _ => null };
 
-        return admin.ListUsersAsync(new AdminUserQuery(Input.CleanOrNull(search), parsedRole, parsedStatus, NormalizePage(page), NormalizePageSize(pageSize)), ct);
+        return admin.ListUsersAsync(new AdminUserQuery(Input.CleanOrNull(search), parsedRole, parsedStatus, NormalizePage(page), NormalizePageSize(pageSize), sort), ct);
     }
 
     public async Task<Result<Unit>> UpdateUserAsync(int actorId, int id, UpdateUserCommand command, CancellationToken ct)
@@ -125,17 +142,18 @@ public sealed class AdminService(IAdminRepository admin, IAuditLog audit, TimePr
     }
 
     // ---- jobs ---------------------------------------------------------------------------------------------------
-    public Task<PagedResult<AdminJobRow>> ListJobsAsync(string? search, string? status, int? page, int? pageSize, CancellationToken ct)
+    public Task<PagedResult<AdminJobRow>> ListJobsAsync(string? search, string? status, int? page, int? pageSize, CancellationToken ct, AdminSort? sort = null)
     {
         JobStatus? parsed = Input.Clean(status).ToLowerInvariant() switch
         {
             "pending" => JobStatus.Pending,
             "active" => JobStatus.Active,
             "closed" => JobStatus.Closed,
+            "rejected" => JobStatus.Rejected,
             _ => null,
         };
 
-        return admin.ListJobsAsync(new AdminJobQuery(Input.CleanOrNull(search), parsed, NormalizePage(page), NormalizePageSize(pageSize)), ct);
+        return admin.ListJobsAsync(new AdminJobQuery(Input.CleanOrNull(search), parsed, NormalizePage(page), NormalizePageSize(pageSize), sort), ct);
     }
 
     public async Task<Result<Unit>> UpdateJobAsync(int actorId, int id, UpdateAdminJobCommand command, CancellationToken ct)
@@ -195,8 +213,40 @@ public sealed class AdminService(IAdminRepository admin, IAuditLog audit, TimePr
         {
             AdminOutcome.Done => Result<Unit>.Success(default),
             AdminOutcome.AlreadyActive => new Error(ErrorKind.Conflict, "job.already_active", "Tin tuyển dụng này đã được duyệt."),
+            AdminOutcome.WrongState => new Error(ErrorKind.Conflict, "job.not_pending", "Chỉ có thể duyệt tin đang chờ duyệt."),
             _ => JobNotFound,
         };
+    }
+
+    public const int MaxRejectReasonLength = 500;
+
+    public async Task<Result<Unit>> RejectJobAsync(int actorId, int id, string? reason, CancellationToken ct)
+    {
+        if (id <= 0) return Invalid("admin.invalid_id", "Thiếu job_id.");
+        var why = Input.Clean(reason);
+        if (why.Length is 0 or > MaxRejectReasonLength) return Invalid("job.reason_required", "Hãy nhập lý do từ chối (tối đa 500 ký tự).");
+
+        var label = await admin.DescribeJobAsync(id, ct);
+        var outcome = await admin.RejectJobAsync(id, why, ct);
+        if (outcome == AdminOutcome.WrongState) return new Error(ErrorKind.Conflict, "job.not_pending", "Chỉ có thể từ chối tin đang chờ duyệt.");
+        if (outcome != AdminOutcome.Done) return JobNotFound;
+
+        await AuditAsync(actorId, "job.reject", "job", id, label, why, ct);
+        if (await admin.FindJobOwnerAsync(id, ct) is { } owner) await email.SendJobRejectedAsync(owner.Email, owner.Title, why, ct);
+        return Result<Unit>.Success(default);
+    }
+
+    public async Task<Result<Unit>> ReopenJobAsync(int actorId, int id, CancellationToken ct)
+    {
+        if (id <= 0) return Invalid("admin.invalid_id", "Thiếu job_id.");
+
+        var label = await admin.DescribeJobAsync(id, ct);
+        var outcome = await admin.ReopenJobAsync(id, ct);
+        if (outcome == AdminOutcome.WrongState) return new Error(ErrorKind.Conflict, "job.not_closed", "Chỉ có thể mở lại tin đã đóng hoặc bị từ chối.");
+        if (outcome != AdminOutcome.Done) return JobNotFound;
+
+        await AuditAsync(actorId, "job.reopen", "job", id, label, null, ct);
+        return Result<Unit>.Success(default);
     }
 
     public async Task<Result<Unit>> DeleteJobAsync(int actorId, int id, CancellationToken ct)
@@ -212,6 +262,9 @@ public sealed class AdminService(IAdminRepository admin, IAuditLog audit, TimePr
 
     // ---- categories ---------------------------------------------------------------------------------------------
     public Task<IReadOnlyList<AdminCategory>> ListCategoriesAsync(CancellationToken ct) => admin.ListCategoriesAsync(ct);
+
+    public Task<PagedResult<AdminCategory>> ListCategoriesPageAsync(int page, int pageSize, CancellationToken ct, string? search = null, AdminSort? sort = null) =>
+        admin.ListCategoriesPageAsync(page, pageSize, Input.CleanOrNull(search), sort, ct);
 
     public async Task<Result<int>> AddCategoryAsync(int actorId, CategoryCommand command, CancellationToken ct)
     {
@@ -255,19 +308,51 @@ public sealed class AdminService(IAdminRepository admin, IAuditLog audit, TimePr
         return Result<Unit>.Success(default);
     }
 
-    // ---- inbox and audit trail (read-only) ----------------------------------------------------------------------
-    public Task<PagedResult<ContactMessageRow>> ListMessagesAsync(string? search, int? page, int? pageSize, CancellationToken ct) =>
-        admin.ListContactMessagesAsync(Input.CleanOrNull(search), NormalizePage(page) ?? 1, NormalizePageSize(pageSize), ct);
+    public async Task<Result<Unit>> SetRatingPublishedAsync(int actorId, int id, bool published, CancellationToken ct)
+    {
+        var outcome = await admin.SetRatingPublishedAsync(id, published, ct);
+        if (outcome == RatingPublication.NotFound) return new Error(ErrorKind.NotFound, "rating.not_found", "Không tìm thấy đánh giá.");
+        if (outcome == RatingPublication.NotEligible) return Invalid("rating.not_publishable", "Chỉ công khai được đánh giá từ 4 sao có nhận xét.");
+
+        await AuditAsync(actorId, published ? "rating.publish" : "rating.unpublish", "rating", id, null, null, ct);
+        return Result<Unit>.Success(default);
+    }
+
+    // ---- contact inbox and audit trail ----------------------------------------------------------------------------
+    /// <param name="status">One of <see cref="ContactStatus.All"/>; null or empty lists every message.</param>
+    public async Task<Result<PagedResult<ContactMessageRow>>> ListMessagesAsync(string? search, int? page, int? pageSize, CancellationToken ct, AdminSort? sort = null, string? status = null)
+    {
+        var filter = Input.CleanOrNull(status);
+        if (filter is not null && !ContactStatus.All.Contains(filter)) return BadMessageStatus();
+
+        return Result<PagedResult<ContactMessageRow>>.Success(
+            await admin.ListContactMessagesAsync(Input.CleanOrNull(search), NormalizePage(page) ?? 1, NormalizePageSize(pageSize), sort, ct, filter));
+    }
+
+    /// <summary>NEW-179. The audit entry names the message by id and the two statuses only: never the sender or the text.</summary>
+    public async Task<Result<Unit>> SetMessageStatusAsync(int actorId, int id, string? status, CancellationToken ct)
+    {
+        var wanted = Input.CleanOrNull(status);
+        if (wanted is null || !ContactStatus.All.Contains(wanted)) return BadMessageStatus();
+
+        var previous = await admin.SetContactMessageStatusAsync(id, wanted, clock.GetUtcNow().UtcDateTime, ct);
+        if (previous is null) return new Error(ErrorKind.NotFound, "message.not_found", "Không tìm thấy tin nhắn.");
+
+        if (previous != wanted) await AuditAsync(actorId, "message.status", "contact_message", id, null, $"{previous} → {wanted}", ct);
+        return Result<Unit>.Success(default);
+    }
+
+    private static Error BadMessageStatus() => Invalid("message.invalid_status", "Trạng thái tin nhắn không hợp lệ.");
 
     public Task<RatingSummary> GetRatingSummaryAsync(CancellationToken ct) => admin.GetRatingSummaryAsync(ct);
 
     /// <param name="rating">1–5 filters to one star level; anything else is ignored.</param>
-    public Task<PagedResult<RatingRow>> ListRatingsAsync(int? rating, int? page, int? pageSize, CancellationToken ct) =>
-        admin.ListRatingsAsync(rating is >= 1 and <= 5 ? rating : null, NormalizePage(page) ?? 1, NormalizePageSize(pageSize), ct);
+    public Task<PagedResult<RatingRow>> ListRatingsAsync(int? rating, int? page, int? pageSize, CancellationToken ct, AdminSort? sort = null) =>
+        admin.ListRatingsAsync(rating is >= 1 and <= 5 ? rating : null, NormalizePage(page) ?? 1, NormalizePageSize(pageSize), sort, ct);
 
     /// <param name="action">e.g. <c>user.delete</c>; unknown values simply match nothing.</param>
-    public Task<PagedResult<AuditRow>> ListAuditAsync(string? action, int? page, int? pageSize, CancellationToken ct) =>
-        audit.ListAsync(new AuditQuery(Input.CleanOrNull(action), NormalizePage(page) ?? 1, NormalizePageSize(pageSize)), ct);
+    public Task<PagedResult<AuditRow>> ListAuditAsync(string? action, int? page, int? pageSize, CancellationToken ct, string? search = null, AdminSort? sort = null) =>
+        audit.ListAsync(new AuditQuery(Input.CleanOrNull(action), NormalizePage(page) ?? 1, NormalizePageSize(pageSize), Input.CleanOrNull(search), sort), ct);
 
     // ---- helpers ------------------------------------------------------------------------------------------------
     private Task AuditAsync(int actorId, string action, string targetType, int? targetId, string? label, string? details, CancellationToken ct) =>
@@ -283,8 +368,12 @@ public sealed class AdminService(IAdminRepository admin, IAuditLog audit, TimePr
         if (name.Length == 0) return Invalid("category.name_required", "Tên danh mục không được để trống.");
         if (name.Length > MaxCategoryNameLength) return Invalid("category.name_too_long", "Tên danh mục tối đa 100 ký tự.");
 
-        var icon = Input.CleanOrNull(command.Icon) ?? DefaultCategoryIcon;
-        if (icon.Length > MaxCategoryIconLength) return Invalid("category.icon_too_long", "Biểu tượng quá dài.");
+        // UI-04: the stored value is an icon key from CategoryIcons; an emoji from an old client is turned into its key.
+        var requested = Input.CleanOrNull(command.Icon);
+        if (requested is { Length: > CategoryIcons.MaxLength }) return Invalid("category.icon_too_long", "Biểu tượng quá dài.");
+
+        var icon = CategoryIcons.Normalize(requested);
+        if (icon is null) return Invalid("category.icon_unknown", "Biểu tượng không hợp lệ.");
 
         return Result<CleanCategory>.Success(new CleanCategory(name, icon));
     }

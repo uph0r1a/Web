@@ -19,10 +19,7 @@ public sealed record UpdateProfileCommand(
     string? Experience,
     string? Skills,
     string? Industry,
-    string? Bio,
-    string? Avatar,
-    string? Cv,
-    string? CvName);
+    string? Bio);
 
 /// <summary>What a signed-in job seeker can do. Callers have already proven the account is an active seeker.</summary>
 public sealed class SeekerService(IJobRepository jobs, ISavedJobRepository saved, IApplicationRepository applications, IUserRepository users)
@@ -70,6 +67,10 @@ public sealed class SeekerService(IJobRepository jobs, ISavedJobRepository saved
     public Task<IReadOnlyList<SavedJob>> ListSavedAsync(int userId, CancellationToken ct) => saved.ListAsync(userId, ct);
 
     public Task<IReadOnlyList<AppliedJob>> ListApplicationsAsync(int userId, CancellationToken ct) => applications.ListForUserAsync(userId, ct);
+
+    public Task<PagedResult<SavedJob>> ListSavedPageAsync(int userId, int page, int pageSize, CancellationToken ct) => saved.ListPageAsync(userId, page, pageSize, ct);
+
+    public Task<PagedResult<AppliedJob>> ListApplicationsPageAsync(int userId, int page, int pageSize, CancellationToken ct) => applications.ListPageAsync(userId, page, pageSize, ct);
 
     public async Task<Result<Unit>> ApplyAsync(int userId, int jobId, CancellationToken ct)
     {
@@ -120,22 +121,10 @@ public sealed class SeekerService(IJobRepository jobs, ISavedJobRepository saved
             dob = parsed;
         }
 
-        string? cvData = null;
-        string? cvName = null;
-        if (!string.IsNullOrEmpty(command.Cv))
-        {
-            if (command.Cv.Length > Input.MaxCvLength) return Invalid("profile.cv_too_large", "File CV quá lớn.");
-            if (!Input.IsAllowedCvDataUrl(command.Cv)) return Invalid("profile.cv_invalid", "Định dạng CV không hợp lệ.");
-
-            cvData = command.Cv;
-            cvName = Input.CleanOrNull(command.CvName) ?? "cv.pdf";
-            if (cvName.Length > 255) return Invalid("profile.cv_name_too_long", "Tên file CV quá dài.");
-        }
-
         if (email is not null && await users.EmailUsedByOtherAsync(email, userId, ct))
             return new Error(ErrorKind.Conflict, "profile.email_taken", "Email này đã được sử dụng bởi tài khoản khác.");
 
-        var update = new SeekerProfileUpdate(name, email, phone, dob, gender, address, position, experience, skills, industry, bio, Input.SanitizeAvatar(command.Avatar), cvData, cvName);
+        var update = new SeekerProfileUpdate(name, email, phone, dob, gender, address, position, experience, skills, industry, bio);
         if (!await users.UpdateSeekerProfileAsync(userId, update, ct))
             return new Error(ErrorKind.NotFound, "profile.not_found", "Không tìm thấy thông tin người dùng.");
 

@@ -1,4 +1,5 @@
 using JobHot.Application.Abstractions;
+using JobHot.Application.Files;
 using JobHot.Application.Common;
 using JobHot.Application.Seeker;
 using JobHot.Domain;
@@ -68,7 +69,7 @@ public sealed class SeekerServiceApplyTests
         Assert.Equal(0, _applications.Count);
     }
 
-    private sealed class FakeApplications : IApplicationRepository
+    internal sealed class FakeApplications : IApplicationRepository
     {
         private readonly object _gate = new();
         private readonly HashSet<(int User, int Job)> _pairs = [];
@@ -91,9 +92,11 @@ public sealed class SeekerServiceApplyTests
         }
 
         public Task<IReadOnlyList<AppliedJob>> ListForUserAsync(int userId, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<PagedResult<AppliedJob>> ListPageAsync(int userId, int page, int pageSize, CancellationToken ct) => throw new NotSupportedException();
     }
 
-    private sealed class ActiveJobs(int activeId) : IJobRepository
+    internal sealed class ActiveJobs(int activeId) : IJobRepository
     {
         public Task<bool> ExistsActiveAsync(int id, CancellationToken ct) => Task.FromResult(id == activeId);
 
@@ -108,7 +111,7 @@ public sealed class SeekerServiceApplyTests
         public Task<IReadOnlyList<Job>> ListRecommendedAsync(int userId, string? industry, int limit, CancellationToken ct) => throw new NotSupportedException();
     }
 
-    private sealed class NoSavedJobs : ISavedJobRepository
+    internal sealed class NoSavedJobs : ISavedJobRepository
     {
         public Task<bool> IsSavedAsync(int userId, int jobId, CancellationToken ct) => throw new NotSupportedException();
 
@@ -117,5 +120,7 @@ public sealed class SeekerServiceApplyTests
         public Task RemoveAsync(int userId, int jobId, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<IReadOnlyList<SavedJob>> ListAsync(int userId, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<PagedResult<SavedJob>> ListPageAsync(int userId, int page, int pageSize, CancellationToken ct) => throw new NotSupportedException();
     }
 }

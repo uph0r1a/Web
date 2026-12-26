@@ -14,9 +14,5 @@ rate_limit {
 		match {
 			path /api/v1/auth/*
 		}
-		match {
-			path  /server/index.php
-			query action=login action=register action=forgot-password action=verify-otp action=reset-password
-		}
 	}
 }

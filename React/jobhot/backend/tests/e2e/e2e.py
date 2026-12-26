@@ -1,11 +1,14 @@
 """End-to-end checks against the in-memory harness (backend/tests/run-e2e.sh): the real HTTP layer and Application services,
-fake repositories. Covers routing, authorisation, validation, status codes, the legacy adapter and the password-reset flow.
+fake repositories. Covers routing, authorisation, validation, status codes and the password-reset flow.
 It does NOT cover the EF repositories or the SQL patches (they need MariaDB)."""
 import json, os, sys, time, urllib.error, urllib.request
 
 B = os.environ.get('BASE', 'http://127.0.0.1:5099')
 fails = []
 n = 0
+
+
+seen = []  # API-07: every answer, compared with the OpenAPI document at the end
 
 
 def call(method, path, body=None, token=None):
@@ -17,13 +20,37 @@ def call(method, path, body=None, token=None):
     except urllib.error.HTTPError as e:
         raw, code = e.read(), e.code
     try:
-        return code, (json.loads(raw) if raw else None)
+        parsed = json.loads(raw) if raw else None
     except Exception:
-        return code, raw
+        parsed = raw
+    seen.append((method, path.split('?')[0], code, parsed))
+    return code, parsed
 
 
-def legacy(action, body=None, token=None, method=None):
-    return call(method or ('POST' if body is not None else 'GET'), f'/index.php?action={action}', body, token)
+def multipart(method, path, fields=None, files=None, token=None, extra=None, raw=None):
+    """multipart/form-data: fields {name: text}, files {name: (file name, bytes)}. `raw` replaces the encoded body (to send a broken one)."""
+    boundary = 'jobhot-e2e-boundary'
+    out = b''
+    for k, v in (fields or {}).items():
+        out += f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+    for k, (file_name, content) in (files or {}).items():
+        out += f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"; filename="{file_name}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode() + content + b'\r\n'
+    out += f'--{boundary}--\r\n'.encode()
+    headers = {'Content-Type': f'multipart/form-data; boundary={boundary}', **({'Authorization': 'Bearer ' + token} if token else {}), **(extra or {})}
+    req = urllib.request.Request(B + path, method=method, data=out if raw is None else raw, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            body, code = r.read(), r.status
+    except urllib.error.HTTPError as e:
+        body, code = e.read(), e.code
+    except (urllib.error.URLError, ConnectionError) as e:  # the server may close while an oversized body is still being sent
+        body, code = str(e).encode(), 0
+    try:
+        parsed = json.loads(body) if body else None
+    except Exception:
+        parsed = body
+    seen.append((method, path.split('?')[0], code, parsed))
+    return code, parsed
 
 
 def check(name, cond, info=''):
@@ -49,8 +76,64 @@ admin = login('admin@jobhot.test', 'Admin#12345')
 emp = login('emp@jobhot.test', 'Employer#123')
 seeker = login('seeker@jobhot.test', 'Seeker#12345')
 check('logins', admin and emp and seeker, (admin, emp, seeker))
-_, lg = legacy('login', {'email': 'admin@jobhot.test', 'password': 'Admin#12345'})
-ltoken = lg['data']['token']
+
+# ---- API-07: call the routes no later check reads, while the seed is untouched, so the comparison at the end covers their bodies
+for path in ('/stats', '/jobs/1'):
+    call('GET', '/api/v1' + path)
+for path in ('/company', '/summary', '/jobs', '/jobs/1', '/jobs/1/applications', '/applications', '/applications/1/cv'):
+    call('GET', '/api/v1/employer' + path, token=emp)
+call('PUT', '/api/v1/employer/company', {'company': 'Công ty Thử nghiệm'}, emp)
+new_job = {'title': 'Kỹ sư kiểm thử', 'description': 'Mô tả công việc', 'requirements': 'Yêu cầu', 'location': 'Hà Nội', 'workType': 'Full-time', 'level': 'Junior', 'deadline': '2099-01-01', 'quantity': 1}
+c, b = call('POST', '/api/v1/employer/jobs', new_job, emp)
+if c == 201:
+    call('PUT', f"/api/v1/employer/jobs/{b['id']}", new_job, emp)
+for path in ('/me/applications', '/me/saved-jobs', '/me/jobs/1/state'):
+    call('GET', '/api/v1' + path, token=seeker)
+call('GET', '/api/v1/me/saved-jobs', token=seeker)
+
+# NEW-52: reject with a reason, resubmit, and reopen as its own action
+jid = 1  # the harness's first posting, put back into the queue for this walk-through
+check('NEW-52: a posting to moderate exists', call('PATCH', f'/api/v1/admin/jobs/{jid}', {'status': 'pending'}, admin)[0] == 204)
+check('NEW-52: a rejection needs a reason', call('POST', f'/api/v1/admin/jobs/{jid}/reject', {'reason': ' '}, admin)[0] == 400)
+check('NEW-52: a pending posting is rejected', call('POST', f'/api/v1/admin/jobs/{jid}/reject', {'reason': 'Thiếu mức lương'}, admin)[0] == 204)
+c, b = call('GET', f'/api/v1/employer/jobs/{jid}', token=emp)
+check('NEW-52: the employer sees the state', c == 200 and b['status'] == 'rejected', (c, b))
+c, b = call('GET', '/api/v1/admin/jobs?status=rejected', token=admin)
+check('NEW-52: the reason is kept with the posting', c == 200 and [j['rejectReason'] for j in b['items'] if j['id'] == jid] == ['Thiếu mức lương'], (c, b))
+check('NEW-52: a rejected posting cannot be approved', call('POST', f'/api/v1/admin/jobs/{jid}/approve', token=admin)[0] == 409)
+check('NEW-52: nor rejected twice', call('POST', f'/api/v1/admin/jobs/{jid}/reject', {'reason': 'x'}, admin)[0] == 409)
+check('NEW-52: reopening a rejected posting queues it again', call('POST', f'/api/v1/admin/jobs/{jid}/reopen', token=admin)[0] == 204)
+check('NEW-52: a pending posting cannot be reopened', call('POST', f'/api/v1/admin/jobs/{jid}/reopen', token=admin)[0] == 409)
+check('NEW-52: reject needs an admin', call('POST', f'/api/v1/admin/jobs/{jid}/reject', {'reason': 'x'}, emp)[0] == 403)
+check('NEW-52: the posting is approved again', call('POST', f'/api/v1/admin/jobs/{jid}/approve', token=admin)[0] == 204)
+
+# FEAT-06: sessions, password, export, deletion on a throw-away account
+call('POST', '/api/v1/auth/register', {'fullName': 'Tài khoản thử', 'email': 'acct@example.com', 'password': 'Password-123', 'role': 'user', 'acceptTerms': True})  # pragma: allowlist secret
+def sign_in(pw):
+    status, body = call('POST', '/api/v1/auth/login', {'email': 'acct@example.com', 'password': pw})
+    return (body or {}).get('accessToken') if status == 200 else None
+one, two = sign_in('Password-123'), sign_in('Password-123')
+c, b = call('GET', '/api/v1/me/account/sessions', token=one)
+check('FEAT-06: both sessions are listed, one as current', c == 200 and len(b) == 2 and sum(x['current'] for x in b) == 1, (c, b))
+call('POST', '/api/v1/auth/logout', token=two)
+check('FEAT-06: a signed-out token stops working', call('GET', '/api/v1/me', token=two)[0] == 401)
+c, b = call('PUT', '/api/v1/me/account/password', {'currentPassword': 'wrong', 'newPassword': 'Password-456'}, one)
+check('FEAT-06: a wrong current password is refused', c == 400, (c, b))
+c, b = call('PUT', '/api/v1/me/account/password', {'currentPassword': 'Password-123', 'newPassword': 'Password-456'}, one)
+check('FEAT-06: the password changes and a new token comes back', c == 200 and b.get('accessToken'), (c, b))
+check('FEAT-06: the old token is over', call('GET', '/api/v1/me', token=one)[0] == 401)
+fresh = b.get('accessToken')
+check('FEAT-06: the data export answers', call('GET', '/api/v1/me/account/export', token=fresh)[0] == 200)
+check('FEAT-06: an e-mail change asks for the password', call('POST', '/api/v1/me/account/email', {'email': 'acct2@example.com', 'password': 'nope'}, fresh)[0] == 400)  # pragma: allowlist secret
+check('FEAT-06: a code is sent for a new address', call('POST', '/api/v1/me/account/email', {'email': 'acct2@example.com', 'password': 'Password-456'}, fresh)[0] == 204)  # pragma: allowlist secret
+check('FEAT-06: a wrong code changes nothing', call('POST', '/api/v1/me/account/email/confirm', {'code': 'abcdef'}, fresh)[0] == 400)
+check('FEAT-06: deleting needs the password', call('POST', '/api/v1/me/account/delete', {'password': 'nope'}, fresh)[0] == 400)  # pragma: allowlist secret
+check('FEAT-06: the account is deleted', call('POST', '/api/v1/me/account/delete', {'password': 'Password-456'}, fresh)[0] == 204)  # pragma: allowlist secret
+check('FEAT-06: and cannot sign in again', sign_in('Password-456') is None)
+call('GET', '/api/v1/messages', token=seeker)
+call('GET', '/api/v1/messages/1', token=seeker)
+call('GET', '/api/v1/billing', token=emp)
+
 
 # ---- GET /me/recommended-jobs (BUG-14): seekers only, never a job already applied to, bad input is a 400 not a 500
 REC = '/api/v1/me/recommended-jobs'
@@ -67,6 +150,11 @@ c, b = call('GET', REC, token=seeker2)
 check('recommended: a seeker who applied to nothing sees the active job (not the pending or closed ones)', c == 200 and [j['id'] for j in b] == [1], (c, b))
 c, b = call('GET', REC + '?limit=0', token=seeker2)
 check('recommended: limit 0 is clamped to 1, not an error', c == 200 and len(b) == 1, (c, b))
+# ---- NEW-09: seeker2 is seeded with a legacy-format hash; logging in rewrites it. The rewrite must not end the session or break the next login.
+c, b = call('GET', REC, token=seeker2)
+check('hash upgrade: the token from the login that upgraded the hash still works', c == 200, c)
+c, b = call('POST', '/api/v1/auth/login', {'email': 'seeker2@jobhot.test', 'password': 'Seeker#12345'})
+check('hash upgrade: logging in again with the same password still works', c == 200, (c, b))
 c, b = call('GET', REC + '?limit=abc', token=seeker2)
 check('recommended: a non-numeric limit is 400', c == 400, (c, b))
 
@@ -79,19 +167,25 @@ for m, p in ADMIN_ROUTES:
     check(f'anon 401 {m} {p}', c == 401, c)
     c, _ = call(m, '/api/v1/admin' + p, body, token=seeker if m != 'GET' else emp)
     check(f'non-admin 403 {m} {p}', c == 403, c)
-for a in ['admin-get-stats', 'admin-get-users', 'approve-job']:
-    body = {'job_id': 2} if a == 'approve-job' else None
-    c, b = legacy(a, body, token=seeker)
-    check(f'legacy non-admin blocked {a}', c == 403 and b['success'] is False, (c, b))
-    c, b = legacy(a, body)
-    check(f'legacy anon blocked {a}', c == 401, c)
+
+# ---- billing (FEAT-20), provider not configured
+c, b = call('GET', '/api/v1/billing/featured')
+check('billing: the featured list is public', c == 200 and b == [], (c, b))
+for m, p in [('GET', '/api/v1/billing'), ('POST', '/api/v1/billing/purchase'), ('POST', '/api/v1/billing/feature')]:
+    body = {'plan': 'Pro', 'months': 1, 'job': 1} if m == 'POST' else None
+    c, _ = call(m, p, body)
+    check(f'billing: anonymous 401 {m} {p}', c == 401, c)
+    c, _ = call(m, p, body, token=seeker)
+    check(f'billing: seeker 403 {m} {p}', c == 403, c)
+c, b = call('POST', '/api/v1/billing/purchase', {'plan': 'Pro', 'months': 1}, emp)
+check('billing: nothing can be bought without a provider', c == 409 and code_of(b) == 'billing.not_configured', (c, b))
+c, b = call('POST', '/api/v1/billing/webhook', {'type': 'checkout.session.completed'})
+check('billing: an unsigned webhook is refused', c == 400 and code_of(b) == 'billing.bad_signature', (c, b))
 
 # ---- stats
 c, s = call('GET', '/api/v1/admin/stats', token=admin)
 check('stats', c == 200 and (s['totalJobs'], s['activeJobs'], s['pendingJobs'], s['totalUsers'], s['totalEmployers'], s['totalSeekers'], s['totalCategories'], s['totalApplications']) == (3, 1, 1, 3, 1, 2, 3, 1), s)
 check('stats categoryStats ordered', s['categoryStats'][0]['name'] == 'Công nghệ thông tin' and s['categoryStats'][0]['jobCount'] == 2, s['categoryStats'])
-c, l = legacy('admin-get-stats', token=ltoken)
-check('legacy stats shape', c == 200 and l['success'] and l['data']['totalJobs'] == 3 and l['data']['categoryStats'][0]['job_count'] == 2, l)
 
 # ---- users: server-side paging + filters
 c, u = call('GET', '/api/v1/admin/users', token=admin)
@@ -104,8 +198,56 @@ c, u = call('GET', '/api/v1/admin/users?search=' + urllib.request.quote('ứng v
 check('users search (Vietnamese, case-insensitive)', c == 200 and u['total'] == 1 and u['items'][0]['id'] == 4, u)
 c, b = call('GET', '/api/v1/admin/users?role=admin', token=admin)
 check('users role=admin filter never lists administrators', c == 200 and all(x['role'] != 'admin' for x in b['items']), (c, b))
-c, l = legacy('admin-get-users', token=ltoken)
-check('legacy users: everything, legacy shape', l['data']['users'][0].keys() >= {'id', 'full_name', 'email', 'role', 'status', 'company', 'position', 'created_at'} and len(l['data']['users']) == 3, l['data']['users'][0])
+
+# UI-13: sorting and analytics
+c, b = call('GET', '/api/v1/admin/jobs?sort=title', token=admin)
+titles = [x['title'] for x in b['items']]
+check('admin jobs sort=title', c == 200 and titles == sorted(titles), (c, titles))
+for path in ('jobs?sort=salary', 'users?sort=-password'):
+    c, b = call('GET', '/api/v1/admin/' + path, token=admin)
+    check('unknown sort refused: ' + path, c == 400 and code_of(b) == 'admin.invalid_sort', (c, b))
+c, b = call('GET', '/api/v1/admin/analytics', token=admin)
+check('analytics gives six months', c == 200 and len(b['months']) == 6, (c, b))
+c, b = call('GET', '/api/v1/admin/analytics')
+check('analytics needs a token', c == 401, (c, b))
+for path, key in (('categories?sort=name', 'name'), ('messages?sort=email', 'email'), ('ratings?sort=rating', 'rating'), ('audit-log?sort=action', 'action')):
+    c, b = call('GET', '/api/v1/admin/' + path, token=admin)
+    got = [x[key] for x in b.get('items', [])]
+    check('admin sort ' + path, c == 200 and got == sorted(got), (c, got))
+    c, b = call('GET', '/api/v1/admin/' + path.split('?')[0] + '?sort=ip', token=admin)
+    check('unknown sort refused: ' + path, c == 400 and code_of(b) == 'admin.invalid_sort', (c, b))
+for path in ('categories', 'audit-log'):
+    c, b = call('GET', '/api/v1/admin/%s?search=zzz-khong-co' % path, token=admin)
+    check('admin search with no match: ' + path, c == 200 and b['total'] == 0, (c, b))
+
+# NEW-148 / NEW-185: company directory and following
+c, b = call('GET', '/api/v1/companies')
+check('directory lists companies by id', c == 200 and b['total'] >= 1 and all(x['openJobs'] > 0 and x['id'] for x in b['items']), (c, b))
+cid = b['items'][0]['id']
+c, b = call('GET', '/api/v1/companies/%d' % cid)
+check('company page', c == 200 and b['id'] == cid and 'followers' not in b, (c, b))
+c, b = call('GET', '/api/v1/companies/%d/jobs' % cid)
+check('company jobs are its open ones', c == 200 and b['total'] >= 1, (c, b))
+c, b = call('GET', '/api/v1/companies/999999')
+check('unknown company 404', c == 404, (c, b))
+c, _ = call('PUT', '/api/v1/me/followed-companies/%d' % cid)
+check('following needs a token', c == 401, c)
+c, _ = call('PUT', '/api/v1/me/followed-companies/%d' % cid, token=emp)
+check('an employer cannot follow', c == 403, c)
+_, signed = call('POST', '/api/v1/auth/login', {'email': 'seeker2@jobhot.test', 'password': 'Seeker#12345'})
+tok = signed.get('accessToken') or signed.get('token')
+c, b = call('PUT', '/api/v1/me/followed-companies/999999', token=tok)
+check('cannot follow an unknown company', c == 404, (c, b))
+for attempt in (1, 2):
+    c, b = call('PUT', '/api/v1/me/followed-companies/%d' % cid, token=tok)
+    check('follow %d' % attempt, c == 204, (c, b))
+c, b = call('GET', '/api/v1/me/followed-companies', token=tok)
+check('followed list holds it once', c == 200 and [x['id'] for x in b] == [cid], (c, b))
+c, b = call('GET', '/api/v1/me/followed-companies/jobs', token=tok)
+check('updates are the followed companies\' open jobs', c == 200 and b['total'] >= 1, (c, b))
+c, _ = call('DELETE', '/api/v1/me/followed-companies/%d' % cid, token=tok)
+c2, b = call('GET', '/api/v1/me/followed-companies', token=tok)
+check('unfollow', c == 204 and b == [], (c, b))
 
 # ---- user writes
 c, _ = call('PATCH', '/api/v1/admin/users/4', {'status': 'suspended'}, admin)
@@ -126,15 +268,18 @@ c, b = call('PATCH', '/api/v1/admin/users/3', {'email': 'emp@jobhot.test'}, admi
 check('duplicate email 409', c == 409, (c, b))
 c, b = call('PATCH', '/api/v1/admin/users/3', {'email': 'not-an-email'}, admin)
 check('bad email 400', c == 400, (c, b))
+# NEW-114b: the limit is 254 characters, the width of the column (patch 011).
+def long_email(n):
+    return 'a' * 64 + '@' + '.'.join(['b' * 60, 'c' * 60, 'd' * (n - 64 - 1 - 61 - 61 - 5)]) + '.test'
+c, b = call('POST', '/api/v1/auth/password-reset', {'email': long_email(254)})
+check('254-character email accepted', len(long_email(254)) == 254 and c == 202, (c, b))
+c, b = call('POST', '/api/v1/auth/password-reset', {'email': long_email(255)})
+check('255-character email refused with 400', c == 400 and code_of(b) == 'auth.invalid_email', (c, b))
 c, b = call('PATCH', '/api/v1/admin/users/3', {}, admin)
 check('empty patch 400', c == 400, (c, b))
 c, b = call('PATCH', '/api/v1/admin/users/3', {'fullName': '  Ứng Viên Mới '}, admin)
 c2, u = call('GET', '/api/v1/admin/users', token=admin)
 check('rename + trim', c == 204 and any(x['fullName'] == 'Ứng Viên Mới' for x in u['items']), (c, [x['fullName'] for x in u['items']]))
-c, b = legacy('admin-update-user', {'id': 3, 'full_name': 'Ứng Viên'}, ltoken)
-check('legacy update-user', c == 200 and b['message'] == 'Cập nhật người dùng thành công.', b)
-c, b = legacy('admin-update-user', {'full_name': 'x'}, ltoken)
-check('legacy update-user missing id', c == 400, (c, b))
 
 # ---- jobs / approve
 c, j = call('GET', '/api/v1/admin/jobs', token=admin)
@@ -143,8 +288,6 @@ c, j = call('GET', '/api/v1/admin/jobs?status=pending', token=admin)
 check('jobs status filter', c == 200 and j['total'] == 1 and j['items'][0]['id'] == 2, j)
 c, j = call('GET', '/api/v1/admin/jobs?search=marketing', token=admin)
 check('jobs search', c == 200 and j['total'] == 1 and j['items'][0]['id'] == 3, j)
-c, l = legacy('admin-get-jobs', token=ltoken)
-check('legacy jobs shape', l['data']['jobs'][0].keys() >= {'id', 'title', 'company', 'location', 'work_type', 'level', 'salary', 'status', 'created_at', 'deadline', 'applicants', 'category_name', 'category_icon'}, l['data']['jobs'][0])
 
 
 def public_ids():
@@ -160,56 +303,74 @@ c, b = call('POST', '/api/v1/admin/jobs/2/approve', token=admin)
 check('approving an active job is 409 (no silent no-op)', c == 409 and code_of(b) == 'job.already_active', (c, b))
 c, b = call('POST', '/api/v1/admin/jobs/999/approve', token=admin)
 check('approve missing 404', c == 404, (c, b))
-c, b = legacy('approve-job', {'job_id': 3}, ltoken)
-check('legacy approve-job', c == 200 and b['message'] == 'Đã duyệt tin tuyển dụng.', b)
-c, b = legacy('approve-job', {}, ltoken)
-check('legacy approve-job missing id 400', c == 400, (c, b))
+c, b = call('POST', '/api/v1/admin/jobs/999999/approve', token=admin)
+check('approve unknown id is 404', c == 404, (c, b))
 c, _ = call('PATCH', '/api/v1/admin/jobs/3', {'status': 'closed', 'salary': ''}, admin)
 check('close + clear salary', c == 204, c)
 c, b = call('PATCH', '/api/v1/admin/jobs/3', {'status': 'weird'}, admin)
 check('job invalid status 400', c == 400, (c, b))
 c, b = call('PATCH', '/api/v1/admin/jobs/3', {'title': '  '}, admin)
 check('job empty title 400', c == 400, (c, b))
-c, b = legacy('admin-update-job', {'id': 3, 'title': 'Marketing Lead', 'status': 'active'}, ltoken)
-check('legacy update-job', c == 200 and b['message'] == 'Cập nhật bài đăng thành công.', b)
-c, b = legacy('admin-update-job', {'id': 999, 'title': 'x'}, ltoken)
-check('legacy update missing job 404', c == 404 and b['success'] is False, (c, b))
-c, b = legacy('delete-job', {'job_id': 3}, ltoken)
-check('legacy delete-job', c == 200 and b['message'] == 'Đã xóa tin tuyển dụng.', b)
-c, b = legacy('admin-delete-job', {'id': 3}, ltoken)
+c, b = call('PATCH', '/api/v1/admin/jobs/3', {'title': 'Marketing Lead', 'status': 'active'}, admin)
+check('update job', c == 204, (c, b))
+c, b = call('PATCH', '/api/v1/admin/jobs/999', {'title': 'x'}, admin)
+check('update missing job 404', c == 404, (c, b))
+c, b = call('DELETE', '/api/v1/admin/jobs/3', token=admin)
+check('delete job', c == 204, (c, b))
+c, b = call('DELETE', '/api/v1/admin/jobs/3', token=admin)
 check('delete again 404', c == 404, (c, b))
 c, _ = call('DELETE', '/api/v1/admin/jobs/2', token=admin)
 check('REST delete job', c == 204, c)
 
 # ---- categories
-c, b = call('POST', '/api/v1/admin/categories', {'name': 'Nhân sự', 'icon': '👥'}, admin)
+c, b = call('POST', '/api/v1/admin/categories', {'name': 'Nhân sự', 'icon': 'users'}, admin)
 check('add category 201', c == 201 and b['id'] > 0, (c, b))
 cid = b['id']
 c, b = call('POST', '/api/v1/admin/categories', {'name': 'nhân sự'}, admin)
 check('duplicate (case-insensitive) 409', c == 409, (c, b))
 c, b = call('POST', '/api/v1/admin/categories', {'name': '  '}, admin)
 check('empty name 400', c == 400, (c, b))
-c, b = call('POST', '/api/v1/admin/categories', {'name': 'Y tế', 'icon': '123456789012'}, admin)
-check('icon > 10 chars 400', c == 400, (c, b))
+c, b = call('POST', '/api/v1/admin/categories', {'name': 'Y tế', 'icon': 'x' * 33}, admin)
+check('icon > 32 chars 400', c == 400, (c, b))
+c, b = call('POST', '/api/v1/admin/categories', {'name': 'Y tế', 'icon': 'rocket'}, admin)
+check('unknown icon key 400 category.icon_unknown', c == 400 and b.get('code') == 'category.icon_unknown', (c, b))
+c, b = call('POST', '/api/v1/admin/categories', {'name': 'Y tế', 'icon': '🚀'}, admin)
+check('an emoji outside the old list 400', c == 400, (c, b))
 c, b = call('POST', '/api/v1/admin/categories', {'name': 'Y tế'}, admin)
-c2, cats = call('GET', '/api/v1/admin/categories', token=admin)
-check('default icon', c == 201 and any(x['name'] == 'Y tế' and x['icon'] == '📂' for x in cats), cats)
+c2, page_body = call('GET', '/api/v1/admin/categories', token=admin)
+cats = page_body['items']
+check('default icon', c == 201 and any(x['name'] == 'Y tế' and x['icon'] == 'folder' for x in cats), cats)
 check('categories carry job counts', next(x for x in cats if x['id'] == 1)['jobCount'] == 1, cats)
-c, b = call('PUT', f'/api/v1/admin/categories/{cid}', {'name': 'Nhân sự & Tuyển dụng', 'icon': '🧑‍💼'}, admin)
+c, b = call('PUT', f'/api/v1/admin/categories/{cid}', {'name': 'Nhân sự & Tuyển dụng', 'icon': 'briefcase'}, admin)
 check('update category', c == 204, (c, b))
+c, b = call('PUT', f'/api/v1/admin/categories/{cid}', {'name': 'Nhân sự & Tuyển dụng', 'icon': '👥'}, admin)
+c2, page_body = call('GET', '/api/v1/admin/categories', token=admin)
+cats = page_body['items']
+check('an old emoji is stored as its key (UI-04)', c == 204 and any(x['id'] == cid and x['icon'] == 'users' for x in cats), (c, cats))
+# API-01: both category lists are paged ({items, page, pageSize, total}); the size is capped; a page past the end is empty.
+c, p1 = call('GET', '/api/v1/admin/categories?page=1&pageSize=2', token=admin)
+check('admin categories: paged shape', c == 200 and set(p1) == {'items', 'page', 'pageSize', 'total'} and p1['page'] == 1 and p1['pageSize'] == 2 and len(p1['items']) == 2 and p1['total'] >= 3, (c, p1))
+c, p2 = call('GET', '/api/v1/admin/categories?page=2&pageSize=2', token=admin)
+check('admin categories: page 2 continues after page 1', c == 200 and p2['items'] and p2['items'][0]['id'] > p1['items'][-1]['id'] and p2['total'] == p1['total'], (c, p2))
+c, far = call('GET', '/api/v1/admin/categories?page=999&pageSize=2', token=admin)
+check('admin categories: a page past the end is empty with the same total', c == 200 and far['items'] == [] and far['total'] == p1['total'], (c, far))
+c, big = call('GET', '/api/v1/admin/categories?pageSize=100000', token=admin)
+check('admin categories: pageSize is capped at 100', c == 200 and big['pageSize'] == 100, (c, big))
+c, bad = call('GET', '/api/v1/admin/categories?page=-5&pageSize=0', token=admin)
+check('admin categories: a bad page or size is clamped, not an error', c == 200 and bad['page'] == 1 and bad['pageSize'] == 1, (c, bad))
+c, pub = call('GET', '/api/v1/categories?page=1&pageSize=2')
+check('public categories: paged shape, sorted by name', c == 200 and set(pub) == {'items', 'page', 'pageSize', 'total'} and len(pub['items']) == 2 and [x['name'] for x in pub['items']] == sorted(x['name'] for x in pub['items']), (c, pub))
+c, pubd = call('GET', '/api/v1/categories')
+check('public categories: the default page holds every category (50)', c == 200 and pubd['pageSize'] == 50 and len(pubd['items']) == pubd['total'], (c, pubd))
+c, pubf = call('GET', '/api/v1/categories?page=999')
+check('public categories: a page past the end is empty', c == 200 and pubf['items'] == [] and pubf['total'] == pubd['total'], (c, pubf))
 c, b = call('PUT', f'/api/v1/admin/categories/{cid}', {'name': 'Marketing'}, admin)
 check('rename to taken 409', c == 409, (c, b))
 c, b = call('PUT', '/api/v1/admin/categories/999', {'name': 'Zzz'}, admin)
 check('update missing 404', c == 404, (c, b))
-c, l = legacy('admin-get-categories', token=ltoken)
-check('legacy categories shape', l['data']['categories'][0].keys() >= {'id', 'name', 'icon', 'created_at'}, l)
-c, b = legacy('admin-add-category', {'name': 'Pháp lý', 'icon': '⚖️'}, ltoken)
-check('legacy add category', c == 200 and b['message'] == 'Thêm danh mục thành công.' and b['data']['id'] > 0, b)
-c, b = legacy('admin-update-category', {'id': cid, 'name': 'HR', 'icon': '👥'}, ltoken)
-check('legacy update category', c == 200 and b['message'] == 'Cập nhật danh mục thành công.', b)
-c, b = legacy('admin-delete-category', {'id': 1}, ltoken)
-check('legacy delete category', c == 200 and b['message'] == 'Đã xóa danh mục.', b)
-c, b = legacy('admin-delete-category', {'id': 1}, ltoken)
+c, b = call('DELETE', '/api/v1/admin/categories/1', token=admin)
+check('delete category', c == 204, (c, b))
+c, b = call('DELETE', '/api/v1/admin/categories/1', token=admin)
 check('delete category twice 404', c == 404, (c, b))
 c, j = call('GET', '/api/v1/admin/jobs', token=admin)
 check('jobs keep existing, uncategorised', all(x['categoryName'] is None for x in j['items'] if x['id'] == 1), j)
@@ -223,6 +384,41 @@ c, m = call('GET', '/api/v1/admin/messages', token=admin)
 check('admin sees the message, no IP leaked', c == 200 and m['total'] == 1 and m['items'][0]['email'] == 'guest@x.test' and 'ip' not in json.dumps(m).lower(), m)
 c, m = call('GET', '/api/v1/admin/messages?search=zzz-nothing', token=admin)
 check('message search miss', c == 200 and m['total'] == 0, m)
+# NEW-179: contact message triage
+M = '/api/v1/admin/messages'
+c, m = call('GET', M, token=admin)
+row = m['items'][0]
+mid = row['id']
+check('a new message is unhandled', row['status'] == 'unhandled' and row['resolvedAt'] is None, row)
+for label, who, want in (('guest', None, 401), ('seeker', seeker, 403), ('employer', emp, 403)):
+    c, _ = call('PUT', f'{M}/{mid}/status', {'status': 'resolved'}, token=who)
+    check(f'{label} cannot triage a message', c == want, c)
+c, b = call('PUT', f'{M}/{mid}/status', {'status': 'done'}, token=admin)
+check('unknown status refused', c == 400 and code_of(b) == 'message.invalid_status', (c, b))
+c, b = call('GET', M + '?status=done', token=admin)
+check('unknown status filter refused', c == 400 and code_of(b) == 'message.invalid_status', (c, b))
+c, b = call('PUT', f'{M}/999999/status', {'status': 'resolved'}, token=admin)
+check('unknown message 404', c == 404 and code_of(b) == 'message.not_found', (c, b))
+c, _ = call('PUT', f'{M}/{mid}/status', {'status': 'in_progress'}, token=admin)
+c2, b = call('GET', M + '?status=in_progress', token=admin)
+check('in progress, found by the filter, no resolution time', c == 204 and b['total'] == 1 and b['items'][0]['resolvedAt'] is None, (c, b))
+c, b = call('GET', M + '?status=unhandled', token=admin)
+check('and gone from unhandled', b['total'] == 0, b)
+c, _ = call('PUT', f'{M}/{mid}/status', {'status': 'resolved'}, token=admin)
+c2, b = call('GET', M + '?status=resolved', token=admin)
+stamp = b['items'][0]['resolvedAt']
+check('resolving records when', c == 204 and stamp, (c, b))
+time.sleep(1.1)
+c, _ = call('PUT', f'{M}/{mid}/status', {'status': 'resolved'}, token=admin)
+c2, b = call('GET', M, token=admin)
+check('resolving again keeps the first time', c == 204 and b['items'][0]['resolvedAt'] == stamp, (stamp, b))
+c, _ = call('PUT', f'{M}/{mid}/status', {'status': 'unhandled'}, token=admin)
+c2, b = call('GET', M, token=admin)
+check('reopening clears the time', b['items'][0]['status'] == 'unhandled' and b['items'][0]['resolvedAt'] is None, b)
+c, a = call('GET', '/api/v1/admin/audit-log?action=message.status&pageSize=100', token=admin)
+check('each real change is audited once', c == 200 and [x['details'] for x in reversed(a['items'])] == ['unhandled → in_progress', 'in_progress → resolved', 'resolved → unhandled'], a)
+dumped = json.dumps(a, ensure_ascii=False)
+check('the audit log holds no message content or sender', all(secret not in dumped for secret in ('guest@x.test', 'Khách', 'cần hỗ trợ')) and all(x['targetId'] == mid for x in a['items']), a)
 c, r = call('GET', '/api/v1/admin/ratings/summary', token=admin)
 check('rating summary', c == 200 and r['count'] == 1 and r['average'] == 4 and r['distribution'] == [0, 0, 0, 1, 0], r)
 c, r = call('GET', '/api/v1/admin/ratings?rating=5', token=admin)
@@ -242,8 +438,8 @@ check('page size is clamped, not an error', c == 200 and b['pageSize'] <= 100, b
 # ---- delete user (employer): closes their jobs
 c, b = call('DELETE', '/api/v1/admin/users/1', token=admin)
 check('cannot delete admin 403', c == 403, (c, b))
-c, b = legacy('admin-delete-user', {'id': 2}, ltoken)
-check('legacy delete employer', c == 200 and b['message'] == 'Đã xóa người dùng.', b)
+c, b = call('DELETE', '/api/v1/admin/users/2', token=admin)
+check('delete employer', c == 204, (c, b))
 c, j = call('GET', '/api/v1/admin/jobs', token=admin)
 check('employer jobs closed', all(x['status'] == 'closed' for x in j['items']), j)
 c, b = call('DELETE', '/api/v1/admin/users/2', token=admin)
@@ -348,22 +544,102 @@ for _ in range(8):
 after = len([x for x in sent() if x['to'] == 'seeker2@jobhot.test'])
 check('hourly cap stops mail flooding', 0 < after - before < 8, (before, after))
 
-# ---- legacy reset flow (what the current Forgot Password page calls)
-age(4000)
-c, b = legacy('forgot-password', {'email': 'seeker2@jobhot.test'})
-check('legacy forgot-password', c == 200 and b['success'], (c, b))
-c, b = legacy('forgot-password', {'email': 'ghost@x.test'})
-check('legacy forgot unknown: same success shape', c == 200 and b['success'], (c, b))
-code4 = last_code('seeker2@jobhot.test')
-c, b = legacy('verify-otp', {'email': 'seeker2@jobhot.test', 'otp': code4})
-check('legacy verify-otp', c == 200 and b['success'] and b['data']['verificationToken'], (c, b))
-p2 = b['data']['verificationToken']
-c, b = legacy('reset-password', {'email': 'seeker2@jobhot.test', 'password': 'Legacy#Pass99', 'verificationToken': p2})
-check('legacy reset-password', c == 200 and b['message'] == 'Đặt lại mật khẩu thành công.', (c, b))
-c, b = legacy('login', {'email': 'seeker2@jobhot.test', 'password': 'Legacy#Pass99'})
-check('legacy login with reset password', c == 200 and b['success'], (c, b))
-c, b = legacy('verify-otp', {'email': 'seeker2@jobhot.test'})
-check('legacy verify missing otp 400', c == 400, (c, b))
+# ---- MIG-03 part 2: avatars and CVs are files, not base64 in rows
+import base64, re
+PNG = bytes.fromhex('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000001e221bc330000000049454e44ae426082')
+PDF = b'%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF'
+
+
+def raw_get(path):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(B + path), timeout=10) as r:
+            return r.status, r.read(), dict(r.headers)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), dict(e.headers)
+
+
+REGISTER = '/api/v1/auth/register'
+person = {'fullName': 'Avatar Một', 'email': 'avatar1@jobhot.test', 'password': 'Avatar#12345', 'role': 'user', 'acceptTerms': 'true'}  # pragma: allowlist secret (made-up password for the in-memory harness)
+c, b = multipart('POST', REGISTER, person, {'avatar': ('me.png', PNG)})
+check('register with a PNG avatar', c in (200, 201), (c, b))
+c, b = call('POST', '/api/v1/auth/login', {'email': 'avatar1@jobhot.test', 'password': 'Avatar#12345'})
+avatar_url = b['user'].get('avatar') if c == 200 else None
+check('login returns the avatar as a URL, not a data URL', bool(avatar_url) and re.fullmatch(r'/api/v1/avatars/[0-9a-f]{32}', avatar_url) is not None, avatar_url)
+c, body, hdr = raw_get(avatar_url or '/api/v1/avatars/none')
+check('the avatar URL serves the exact bytes', c == 200 and body == PNG, (c, len(body)))
+check('...typed from the bytes, not from the client', hdr.get('Content-Type') == 'image/png', hdr.get('Content-Type'))
+check('...cacheable for a year and never sniffed', 'immutable' in hdr.get('Cache-Control', '') and hdr.get('X-Content-Type-Options') == 'nosniff', hdr)
+
+for n, (name, content) in enumerate((('HTML posing as a PNG', b'<script>alert(1)</script>'), ('an SVG', b'<svg onload=alert(1)/>'), ('an empty file', b''))):
+    email = 'avatar-bad%d@jobhot.test' % n
+    c, b = multipart('POST', REGISTER, {**person, 'fullName': 'Avatar Hai', 'email': email}, {'avatar': ('me.png', content)})
+    c2, b2 = call('POST', '/api/v1/auth/login', {'email': email, 'password': 'Avatar#12345'})
+    check(f'avatar rejected quietly: {name}', c in (200, 201) and c2 == 200 and not b2['user'].get('avatar'), (c, c2, b2))
+
+for bad in ('z' * 32, 'A' * 32, '0' * 31, '0' * 32, '..%2f..%2fetc%2fpasswd'):
+    c, _, _ = raw_get('/api/v1/avatars/' + bad)
+    check(f'avatar key {bad[:12]!r} is a 404', c == 404, c)
+
+PROFILE = '/api/v1/me/profile'
+seeker = login('seeker@jobhot.test', 'Seeker#12345') or login('seeker@jobhot.test', NEW)  # the shared token was revoked by the password-reset checks above
+CV = '/api/v1/me/cv'
+c, b = multipart('PUT', CV, files={'file': ('Nguyễn Văn A - CV.pdf', PDF)}, token=seeker)
+check('PUT /me/cv with a PDF (multipart)', c == 200 and b.get('cvName') == 'Nguyễn Văn A - CV.pdf', (c, b))
+c, b = call('GET', PROFILE, None, seeker)
+check('the profile never carries CV bytes', c == 200 and b.get('cvName') == 'Nguyễn Văn A - CV.pdf' and 'cv' not in b, (c, b))
+c, b = call('PUT', PROFILE, {'fullName': 'Ứng Viên', 'cv': 'data:application/pdf;base64,JVBERi0=', 'cvName': 'sneaked.pdf'}, seeker)
+check('base64 in the profile JSON is ignored: the stored CV stays', c == 200 and b.get('cvName') == 'Nguyễn Văn A - CV.pdf', (c, b))
+for name, content in (('a PNG named .pdf', PNG), ('text named .pdf', b'just text'), ('a zip that is not a DOCX', b'PK\x03\x04' + b'x' * 50), ('an executable', b'MZ' + b'\x00' * 60), ('an empty file', b'')):
+    c, b = multipart('PUT', CV, files={'file': ('x.pdf', content)}, token=seeker)
+    check(f'CV rejected: {name}', c == 400 and code_of(b) == 'profile.cv_invalid', (c, b))
+c, b = multipart('PUT', CV, files={'file': ('a' * 300, PDF)}, token=seeker)
+check('CV file name over 255 characters is rejected', c == 400 and code_of(b) == 'profile.cv_name_too_long', (c, b))
+c, b = multipart('PUT', CV, files={'file': ('big.pdf', PDF + b'x' * (5 * 1024 * 1024))}, token=seeker)
+check('a CV just over 5 MB is a clear 400', c == 400 and code_of(b) == 'profile.cv_too_large', (c, b))
+c, b = multipart('PUT', CV, files={'file': ('max.pdf', PDF + b'x' * (5 * 1024 * 1024 - len(PDF)))}, token=seeker)
+check('a CV of exactly 5 MB is accepted', c == 200 and b.get('cvName') == 'max.pdf', (c, code_of(b)))
+c, b = multipart('PUT', CV, files={'file': ('huge.pdf', PDF + b'x' * (7 * 1024 * 1024))}, token=seeker)
+check('a body over the CV request limit is refused (413, or the connection closed)', c in (413, 0) and (c == 0 or code_of(b) == 'payload_too_large'), (c, code_of(b)))
+c, b = multipart('PUT', CV, fields={'note': 'no file'}, token=seeker)
+check('no file part: 400 upload.file_required', c == 400 and code_of(b) == 'upload.file_required', (c, b))
+c, b = multipart('PUT', CV, raw=b'--jobhot-e2e-boundary\r\nContent-Disposition: form-data; name="file"; filename="x.pdf"\r\n\r\n%PDF-', token=seeker)
+check('a truncated multipart body is a 400, not a 500', c == 400, (c, b))
+c, b = call('PUT', CV, {'file': 'data:application/pdf;base64,JVBERi0='}, seeker)
+check('JSON sent to the CV route is refused', c in (400, 415), (c, b))
+c, b = multipart('PUT', CV, files={'file': ('x.pdf', PDF)})
+check('uploading needs a sign-in', c == 401, (c, b))
+def bodiless(method, path, token=None):
+    """No body and no Content-Type, as the integration endpoint matrix sends it."""
+    req = urllib.request.Request(B + path, method=method, headers={'Authorization': 'Bearer ' + token} if token else {})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+c, raw = bodiless('PUT', CV)
+check('a bodiless upload is still 401 first, not a binding error', c == 401, (c, raw))
+c, raw = bodiless('PUT', CV, seeker)
+check('a bodiless upload from a seeker says the file is missing', c == 400 and b'upload.file_required' in raw, (c, raw))
+# the admin checks above deleted the seeded employer, so sign up another one
+boss = {'fullName': 'Nhà Tuyển Dụng Hai', 'email': 'boss2@jobhot.test', 'password': 'Employer#12345', 'role': 'employer', 'company': 'ACME 2', 'acceptTerms': 'true'}  # pragma: allowlist secret (made-up password for the in-memory harness)
+c, b = multipart('POST', REGISTER, boss)
+emp = login(boss['email'], boss['password'])
+check('a second employer signs up with multipart and no file', c in (200, 201) and bool(emp), (c, b))
+c, b = multipart('PUT', CV, files={'file': ('x.pdf', PDF)}, token=emp)
+check('an employer cannot upload a CV', c == 403, (c, b))
+c, b = multipart('PUT', CV, files={'file': ('x.pdf', PDF)}, extra={'Cookie': 'jobhot_session=' + seeker})
+check('a cookie upload without X-JobHot-Client is refused (CSRF)', c == 403 and code_of(b) == 'csrf_required', (c, b))
+c, b = multipart('PUT', '/api/v1/me/avatar', files={'file': ('x.png', PNG)}, token=emp)
+check('PUT /me/avatar works for an employer and returns the URL', c == 200 and str(b.get('avatar', '')).startswith('/api/v1/avatars/'), (c, b))
+status, served, _ = raw_get(b['avatar'] if c == 200 else '/api/v1/avatars/none')
+check('the new avatar is served byte for byte', status == 200 and served == PNG, status)
+c, b = multipart('PUT', '/api/v1/me/avatar', files={'file': ('x.svg', b'<svg onload=alert(1)/>')}, token=emp)
+check('PUT /me/avatar says why a bad picture is refused', c == 400 and code_of(b) == 'profile.avatar_invalid', (c, b))
+c, b = multipart('PUT', '/api/v1/me/avatar', files={'file': ('x.png', PNG + b'x' * (2 * 1024 * 1024))}, token=emp)
+check('an avatar over 2 MB is a clear 400', c == 400 and code_of(b) == 'profile.avatar_invalid', (c, b))
+
 
 # ---- CORS for a split-origin deployment (VER-02): the SPA on https://app.jobhot.test calls this API on another origin.
 # run-e2e.sh starts the harness with Cors__AllowedOrigins__0=https://app.jobhot.test.
@@ -424,6 +700,145 @@ c, h = cors('OPTIONS', '/api/v1/categories', 'https://evil.test', {'Access-Contr
 check('Origin gate: a preflight from an unlisted origin gets no allow headers', h.get('Access-Control-Allow-Origin') is None and h.get('Access-Control-Allow-Methods') is None, (c, dict(h)))
 c, h = cors('OPTIONS', '/api/v1/categories', SPA_ORIGIN, {'Access-Control-Request-Method': 'POST'})
 check('CORS: credentials are not enabled unless configured', h.get('Access-Control-Allow-Credentials') is None, dict(h))
+
+# FEAT-15: saved searches and e-mail alerts
+S = '/api/v1/me/saved-searches'
+# fresh sessions: the checks above revoke and replace the shared ones
+seeker = login('seeker@jobhot.test', 'Seeker#12345') or login('seeker@jobhot.test', NEW)
+seeker2 = login('seeker2@jobhot.test', 'Seeker#12345')
+c, b = call('GET', S); check('saved searches need a session -> 401', c == 401, (c, b))
+c, b = call('GET', S, token=emp); check('saved searches are for job seekers -> 403', c == 403, (c, b))
+c, b = call('POST', S, {'label': '', 'query': 'level=Junior'}, token=seeker); check('a search needs a name -> 400', c == 400, (c, b))
+c, b = call('POST', S, {'label': 'Junior', 'query': 'level%5B%5D=Junior', 'alerts': True}, token=seeker); check('save with alerts -> 200', c == 200 and b['alerts'] is True, (c, b))
+sid = b['id']
+c, b = call('POST', S, {'label': 'again', 'query': 'level%5B%5D=Junior'}, token=seeker); check('the same query is one row', c == 200 and b['id'] == sid and b['alerts'] is True, (c, b))
+c, b = call('POST', '/__test/job-alerts'); check('what already matched is not news', c == 200 and b == [], (c, b))
+call('POST', '/__test/job?title=Alert%20Junior&level=Junior'); call('POST', '/__test/job?title=Alert%20Senior&level=Senior')
+c, mails = call('POST', '/__test/job-alerts')
+check('one mail, with the new matching job only', len(mails) == 1 and mails[0]['to'] == 'seeker@jobhot.test' and mails[0]['sections'][0]['jobs'] == ['Alert Junior'], mails)
+c, b = call('POST', '/__test/job-alerts'); check('a job is mailed once', b == [], b)
+link = dict(p.split('=', 1) for p in mails[0]['sections'][0]['unsubscribePath'].split('?', 1)[1].split('&'))
+import urllib.parse as _u
+c, b = call('POST', '/api/v1/alerts/unsubscribe', {'id': sid, 'token': 'forged'}); check('a forged unsubscribe link -> 400', c == 400, (c, b))
+c, b = call('POST', '/api/v1/alerts/unsubscribe', {'id': sid, 'token': _u.unquote(link['t'])}); check('the link from the mail works without a session -> 204', c == 204, (c, b))
+c, b = call('GET', S, token=seeker); check('alerts are off after unsubscribing', c == 200 and [r['alerts'] for r in b] == [False], (c, b))
+call('POST', '/__test/job?title=Later%20Junior&level=Junior')
+c, b = call('POST', '/__test/job-alerts'); check('no mail after unsubscribing', b == [], b)
+c, b = call('PUT', f'{S}/{sid}/alerts', {'alerts': True}, token=seeker2); check("another account's search -> 404", c == 404, (c, b))
+call('DELETE', f'{S}/{sid}', token=seeker2)
+c, b = call('GET', S, token=seeker); check("another account cannot delete it", len(b) == 1, b)
+c, b = call('PUT', f'{S}/{sid}/alerts', {'alerts': True}, token=seeker); check('alerts back on -> 200', c == 200 and b['alerts'] is True, (c, b))
+for i in range(9):
+    call('POST', S, {'label': f'k{i}', 'query': f'keyword=k{i}'}, token=seeker)
+c, b = call('POST', S, {'label': 'eleven', 'query': 'keyword=eleven'}, token=seeker); check('the eleventh search -> 409', c == 409, (c, b))
+c, b = call('DELETE', f'{S}/{sid}', token=seeker); check('delete -> 204', c == 204, (c, b))
+
+# NEW-75: the alert keeps to the page's salary band (the nine searches above have no alerts, so room is made first)
+for row in call('GET', S, token=seeker)[1]:
+    call('DELETE', f"{S}/{row['id']}", token=seeker)
+c, b = call('POST', S, {'label': 'band', 'query': 'salary=20-30&posted=1', 'alerts': True}, token=seeker); check('a salary search is saved with alerts', c == 200 and b['alerts'] is True, (c, b))
+for title, pay in (('Pay low', 10_000_000), ('Pay fits', 25_000_000), ('Pay none', None)):
+    call('POST', f"/__test/job?title={title.replace(' ', '%20')}&level=Junior" + (f'&salary={pay}' if pay else ''))
+c, mails = call('POST', '/__test/job-alerts')
+check('only the job inside the salary band is mailed', len(mails) == 1 and mails[0]['sections'][0]['jobs'] == ['Pay fits'], mails)
+
+# ---- API-07: the document matches what the API really answered above (statuses and body shapes)
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'docs', 'api', 'v1.openapi.json'), encoding='utf-8') as f:
+    spec = json.load(f)
+
+
+def mismatch(value, schema, at='body'):
+    if '$ref' in schema:
+        return mismatch(value, spec['components']['schemas'][schema['$ref'].rsplit('/', 1)[1]], at)
+    if value is None:
+        return None if schema.get('nullable') or not schema else f'{at} is null'
+    if 'allOf' in schema:
+        return mismatch(value, schema['allOf'][0], at)
+    kind = schema.get('type')
+    if kind is None or schema.get('format') == 'binary':
+        return None
+    wanted = {'object': dict, 'array': list, 'string': str, 'boolean': bool, 'integer': int, 'number': (int, float)}[kind]
+    if not isinstance(value, wanted) or (kind in ('integer', 'number') and isinstance(value, bool)):
+        return f'{at} is not {kind}'
+    if kind == 'array':
+        return next((m for i, v in enumerate(value) if (m := mismatch(v, schema['items'], f'{at}[{i}]'))), None)
+    if kind == 'object' and 'properties' in schema:
+        missing = set(schema.get('required', [])) - set(value)
+        extra = set(value) - set(schema['properties'])
+        if missing or extra:
+            return f'{at} missing {sorted(missing)} extra {sorted(extra)}'
+        return next((m for k, v in value.items() if (m := mismatch(v, schema['properties'][k], f'{at}.{k}'))), None)
+    return None
+
+
+def operation(method, path):
+    parts = path.rstrip('/').split('/')
+    found = []
+    for template, item in spec['paths'].items():
+        t = template.rstrip('/').split('/')
+        if method.lower() in item and len(t) == len(parts) and all(a == b or a.startswith('{') for a, b in zip(t, parts)):
+            found.append((sum(a.startswith('{') for a in t), template, item[method.lower()]))
+    return min(found)[1:] if found else None
+
+
+problems, proven, with_body = set(), set(), set()
+for template, item in spec['paths'].items():
+    for method, o in item.items():
+        if any(c.startswith('2') and r.get('content') for c, r in o['responses'].items()):
+            with_body.add(f'{method.upper()} {template}')
+for method, path, status, body in seen:
+    op = operation(method, path)
+    if not op:
+        continue
+    name, response = f'{method} {op[0]}', op[1]['responses'].get(str(status))
+    if response is None:
+        if 200 <= status < 300 or status in (400, 403, 404, 409):
+            problems.add(f'{name} answered {status}, which is not declared')
+        continue
+    content = response.get('content')
+    if 200 <= status < 300:
+        if not content:
+            if body is not None:
+                problems.add(f'{name} {status} sent a body but declares none')
+            continue
+        proven.add(name)
+        wrong = mismatch(body, next(iter(content.values()))['schema'])
+        if wrong:
+            problems.add(f'{name} {status}: {wrong}')
+check('API-07: every answer above matches the OpenAPI document', not problems, '\n  '.join([''] + sorted(problems)))
+print(f'     response bodies compared for {len(proven)} of {len(with_body)} operations that declare one; not exercised: {sorted(with_body - proven)}')
+
+# FEAT-08: where the work is done
+c, b = call('GET', '/api/v1/jobs')
+check('public jobs carry workMode', c == 200 and len(b['items']) > 0 and all('workMode' in x for x in b['items']), (c, b))
+job = {'title': 'T', 'description': 'D', 'location': 'Hà Nội', 'workType': 'Full-time', 'level': 'Senior', 'deadline': '2030-01-01', 'workMode': 'moon'}
+c, b = call('POST', '/api/v1/employer/jobs', job, token=emp)
+check('unknown workMode refused', c == 400 and code_of(b) == 'job.invalid_work_mode', (c, b))
+
+# FEAT-22: nothing is public until an administrator publishes it
+for stars, text in ((5, 'Tìm được việc trong một tuần'), (2, 'Chưa tốt')):
+    call('POST', '/api/v1/ratings', {'rating': stars, 'comment': text})
+c, b = call('GET', '/api/v1/ratings/featured')
+check('no testimonial before publishing', c == 200 and b == [], (c, b))
+c, b = call('GET', '/api/v1/admin/ratings', token=admin)
+ids = {x['rating']: x['id'] for x in b['items']}
+c, b = call('PUT', '/api/v1/admin/ratings/%d/publication' % ids[5], {'published': True}, token=admin)
+check('publish a five-star comment', c == 204, (c, b))
+c, b = call('PUT', '/api/v1/admin/ratings/%d/publication' % ids[2], {'published': True}, token=admin)
+check('a two-star comment cannot be published', c == 400 and code_of(b) == 'rating.not_publishable', (c, b))
+c, b = call('PUT', '/api/v1/admin/ratings/999999/publication', {'published': True}, token=admin)
+check('unknown rating 404', c == 404, (c, b))
+c, b = call('PUT', '/api/v1/admin/ratings/%d/publication' % ids[5], {'published': True})
+check('publishing needs a token', c == 401, (c, b))
+c, b = call('GET', '/api/v1/ratings/featured')
+check('the published testimonial is public, without an address', c == 200 and [x['rating'] for x in b] == [5] and set(b[0]) == {'id', 'rating', 'comment', 'createdAt'}, (c, b))
+call('PUT', '/api/v1/admin/ratings/%d/publication' % ids[5], {'published': False}, token=admin)
+c, b = call('GET', '/api/v1/ratings/featured')
+check('unpublishing removes it', b == [], (c, b))
+
+# NEW-173: a copy is submitted as an ordinary new posting, so it cannot go in without a closing date of its own
+c, b = call('POST', '/api/v1/employer/jobs', {**new_job, 'deadline': None}, emp)
+check('a posting without a new deadline is refused', c == 400, (c, b))
 
 print(f'\n{n - len(fails)}/{n} passed')
 if fails:

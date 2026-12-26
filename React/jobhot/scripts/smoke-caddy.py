@@ -27,6 +27,9 @@ HSTS_HTTP_PORT, HSTS_HTTPS_PORT, HSTS_ADMIN_PORT = 18083, 18084, 18085
 CSP_PORT, CSP_ADMIN_PORT = 18086, 18087
 CONF_PORT, CONF_ADMIN_PORT = 18093, 18094
 
+import tempfile
+MAINT = Path(tempfile.mkdtemp(prefix="jobhot-maint-"))  # the folder Caddy is told to look in for the maintenance flag file `on` (DEP-10)
+
 seen = []  # (method, path-with-query, headers, body bytes actually received)
 
 
@@ -221,7 +224,7 @@ def main():
     upstream = ThreadingHTTPServer(("127.0.0.1", UPSTREAM_PORT), Upstream)
     threading.Thread(target=upstream.serve_forever, daemon=True).start()
 
-    env = dict(os.environ, SITE_ADDRESS=f"http://127.0.0.1:{CADDY_PORT}", API_UPSTREAM=f"127.0.0.1:{UPSTREAM_PORT}", WEB_ROOT=str(DIST), CADDY_ADMIN=f"127.0.0.1:{ADMIN_PORT}")
+    env = dict(os.environ, SITE_ADDRESS=f"http://127.0.0.1:{CADDY_PORT}", API_UPSTREAM=f"127.0.0.1:{UPSTREAM_PORT}", WEB_ROOT=str(DIST), CADDY_ADMIN=f"127.0.0.1:{ADMIN_PORT}", MAINTENANCE_DIR=str(MAINT), MAINTENANCE_PAGE_DIR=str(ROOT / "deploy"))
     log = tempfile.TemporaryFile()
     proc = subprocess.Popen([caddy, "run", "--config", str(CADDYFILE), "--adapter", "caddyfile"], env=env, stdout=log, stderr=log)
     try:
@@ -238,10 +241,17 @@ def main():
             sys.exit("caddy did not start")
 
         # --- SPA fallback and shell caching
-        for path in ("/", "/jobs", "/jobs/12", "/jobs/12?keyword=dao%20tao", "/employer", "/admin", "/forgot-password", "/some/deep/client/route"):
+        for path in ("/", "/jobs", "/jobs/12", "/jobs/12?keyword=dao%20tao", "/employer", "/admin", "/forgot-password", "/jobs/12/", "/privacy/"):
             status, headers, body = request("GET", path)
             check(f"GET {path} serves index.html", status == 200 and body == shell and "text/html" in headers.get("content-type", ""), (status, headers.get("content-type"), len(body)))
             check(f"GET {path} revalidates", headers.get("cache-control") == "public, max-age=0, must-revalidate", headers.get("cache-control"))
+        # UI-14: an unknown address is a real 404 that still carries the app (it draws the 404 page); API and asset errors stay plain
+        for path in ("/some/deep/client/route", "/jobz", "/jobs/12/extra/segments"):
+            status, headers, body = request("GET", path)
+            check(f"GET {path} is a 404 with the app shell", status == 404 and body == (DIST / "404.html").read_bytes() and "text/html" in headers.get("content-type", ""), (status, headers.get("content-type"), len(body)))
+            check(f"GET {path} revalidates", headers.get("cache-control") == "public, max-age=0, must-revalidate", headers.get("cache-control"))
+            # GO-09: handle_errors is its own route and does not inherit the site's headers; the 404 shell runs the app, so it needs the same CSP and hardening headers.
+            check(f"GET {path} (404) carries the CSP, nosniff and frame headers", bool(headers.get("content-security-policy")) and headers.get("x-content-type-options") == "nosniff" and headers.get("x-frame-options") == "DENY" and "server" not in headers, {k: v for k, v in headers.items() if k.lower() in ("content-security-policy", "x-content-type-options", "x-frame-options", "server")})
         status, headers, body = request("GET", "/robots.txt")
         check("a real root file (robots.txt) is served as itself, not as the shell", status == 200 and body != shell, (status, len(body)))
         status, headers, _ = request("GET", "/jobs/12")
@@ -266,33 +276,54 @@ def main():
         check("/api/* answers are not given a front-end cache header", "immutable" not in headers.get("cache-control", ""), headers.get("cache-control"))
 
         seen.clear()
-        status, _, _ = request("POST", "/server/index.php?action=get-stats", {"Content-Type": "application/json"}, b'{"a":1}')
-        check("/server/index.php?action=... reaches the API as /index.php with the query kept (ADR [verify])", status == 200 and bool(seen) and seen[-1][0] == "POST" and seen[-1][1] == "/index.php?action=get-stats", seen and seen[-1][:2])
-
-        seen.clear()
-        for path in ("/server/other.php", "/server/", "/health/ready", "/health/live"):
+        for path in ("/server/index.php", "/server/other.php", "/server/", "/health/ready", "/health/live"):
             status, _, _ = request("GET", path)
             check(f"{path} is a 404 and never forwarded", status == 404 and not seen, (status, seen))
 
-        # --- body limit
+        # --- the one public health URL (DEP-10): /healthz is the API's /health/ready; the real /health/* stays hidden
         seen.clear()
-        status, _, _ = request("POST", "/api/v1/me/profile", {"Content-Type": "application/json"}, b"x" * (15 * 1024 * 1024))
-        check("a 15 MB body (profile with an inline CV) is allowed through", status == 200 and bool(seen) and seen[-1][3] == 15 * 1024 * 1024, (status, seen and seen[-1][3]))
-        seen.clear()
-        status, _, _ = request("POST", "/api/v1/me/profile", {"Content-Type": "application/json"}, b"x" * (17 * 1024 * 1024))
-        time.sleep(0.5)
-        check("a 17 MB body is refused with 413 and the API never receives the whole body", status == 413 and all(entry[3] < 17 * 1024 * 1024 for entry in seen), (status, [entry[3] for entry in seen]))
+        status, headers, _ = request("GET", "/healthz")
+        check("/healthz reaches the API as /health/ready", status == 200 and bool(seen) and seen[-1][1] == "/health/ready", (status, seen and seen[-1][1]))
+        check("/healthz is never cached", "no-store" in headers.get("cache-control", ""), headers.get("cache-control"))
 
-        # --- request-size limits match the API's own (NEW-15): 1 MB everywhere, 16 MB for the profile only
+        # --- maintenance mode (DEP-10): a file called `on` in the folder switches the 503 page on for everything, no restart; removing it switches it off
+        seen.clear()
+        status, _, _ = request("GET", "/")
+        check("maintenance is off while there is no flag file", status == 200, status)
+        (MAINT / "on").write_text("")
+        for path in ("/", "/jobs/12", "/api/v1/jobs", "/healthz"):
+            seen.clear()
+            status, headers, body = request("GET", path)
+            check(f"maintenance on: {path} answers 503 and is not forwarded", status == 503 and not seen, (status, seen))
+        status, headers, body = request("GET", "/")
+        check("the 503 page is the maintenance page, in Vietnamese", "bảo trì".encode() in body, body[:80])
+        check("it says when to retry and is never cached", headers.get("retry-after") == "900" and "no-store" in headers.get("cache-control", ""), (headers.get("retry-after"), headers.get("cache-control")))
+        csp = headers.get("content-security-policy", "")
+        check("it carries its own narrow CSP (inline style only, nothing else)", "default-src 'none'" in csp and "style-src 'unsafe-inline'" in csp and "script-src" not in csp, csp)
+        (MAINT / "on").unlink()
+        status, _, _ = request("GET", "/")
+        check("removing the flag file switches it off again, without a restart", status == 200, status)
+
+        # --- body limits for the two file uploads (API-06): the CV 6 MB, the avatar and sign-up 3 MB
+        MB = 1024 * 1024
+        for label, method, path, allowed in (("the CV upload", "PUT", "/api/v1/me/cv", 6), ("the avatar upload", "PUT", "/api/v1/me/avatar", 3), ("sign-up", "POST", "/api/v1/auth/register", 3)):
+            seen.clear()
+            size = allowed * MB - 1024
+            status, _, _ = request(method, path, {"Content-Type": "multipart/form-data; boundary=x"}, b"x" * size)
+            check(f"a body just under {allowed} MB to {label} is allowed through", status == 200 and bool(seen) and seen[-1][3] == size, (status, seen and seen[-1][3]))
+            seen.clear()
+            size = (allowed + 1) * MB
+            status, _, _ = request(method, path, {"Content-Type": "multipart/form-data; boundary=x"}, b"x" * size)
+            time.sleep(0.5)
+            check(f"a {allowed + 1} MB body to {label} is refused with 413 and the API never receives the whole body", status == 413 and all(entry[3] < size for entry in seen), (status, [entry[3] for entry in seen]))
+
+        # --- request-size limits match the API's own (NEW-15): 1 MB everywhere else
         two_mb = b"x" * (2 * 1024 * 1024)
-        for label, method, path in (("an ordinary API route", "POST", "/api/v1/jobs/1/applications"), ("the legacy endpoint for another action", "POST", "/server/index.php?action=apply-job")):
+        for label, method, path in (("an ordinary API route", "POST", "/api/v1/jobs/1/applications"), ("the profile (JSON only since API-06)", "PUT", "/api/v1/me/profile"), ("the sign-in route", "POST", "/api/v1/auth/login")):
             seen.clear()
             status, _, _ = request(method, path, {"Content-Type": "application/json"}, two_mb)
             time.sleep(0.3)
             check(f"a 2 MB body to {label} is refused with 413", status == 413 and all(entry[3] < len(two_mb) for entry in seen), (status, [entry[3] for entry in seen]))
-        seen.clear()
-        status, _, _ = request("POST", "/server/index.php?action=update-profile", {"Content-Type": "application/json"}, b"x" * (15 * 1024 * 1024))
-        check("a 15 MB body to the legacy update-profile is allowed through (as /index.php)", status == 200 and bool(seen) and seen[-1][1] == "/index.php?action=update-profile" and seen[-1][3] == 15 * 1024 * 1024, (status, seen and seen[-1][:2]))
         seen.clear()
         status, _, _ = request("POST", "/api/v1/auth/login", {"Content-Type": "application/json"}, b'{"email":"a@b.c","password":"x"}')
         check("a normal small request is unaffected by the limits", status == 200 and bool(seen), status)
@@ -304,7 +335,7 @@ def main():
         check("the page carries an enforcing Content-Security-Policy", status == 200 and "script-src 'self'" in directives.values() and "content-security-policy-report-only" not in headers, csp)
         check("the CSP has no unsafe-inline or unsafe-eval", "unsafe-inline" not in csp and "unsafe-eval" not in csp, csp)
         check("the CSP closes plugins, base tags, foreign forms and framing", all(want in directives.values() for want in ("object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'")), csp)
-        check("the CSP lets the contact page's map in and nothing else", directives.get("frame-src") == "frame-src https://www.google.com/maps/", directives.get("frame-src"))
+        check("the CSP frames only the contact page's map and in-memory files (CV preview)", directives.get("frame-src") == "frame-src https://www.google.com/maps/ blob:", directives.get("frame-src"))
         check("the CSP keeps connections same-origin by default", directives.get("connect-src", "").split() == ["connect-src", "'self'"], directives.get("connect-src"))
         check("Permissions-Policy, COOP and X-Frame-Options are set", "camera=()" in headers.get("permissions-policy", "") and headers.get("cross-origin-opener-policy") == "same-origin" and headers.get("x-frame-options") == "DENY", headers)
         status, headers, _ = request("GET", "/api/v1/jobs")

@@ -1,17 +1,25 @@
+import SortSelect from './SortSelect';
 import { useState } from 'react';
+import Pagination from '../dashboard/Pagination';
+import { ADMIN_PAGE_SIZE } from './constants';
 import { FolderTree, Plus } from 'lucide-react';
 import { PageHead, ConfirmDialog } from '../dashboard/kit';
 import Button from '../ui/Button';
 import Dialog from '../ui/Dialog';
-import { TextField } from '../ui/Field';
+import { DenseInput, TextField } from '../ui/Field';
+import { useDebounced } from '../../hooks/useDebounced';
 import { EmptyState, ErrorState, Notice } from '../ui/States';
 import Skeleton from '../ui/Skeleton';
-import { useToast } from '../../providers/AppProviders';
+import { useToast } from '../ui/Toast';
 import { useRest } from '../../hooks/useRest';
 import { rest } from '../../lib/api';
+import { categorySchema } from '../../lib/formSchemas';
+import { fieldErrors } from '../../lib/zod';
 import { cleanQuery, cx } from '../../lib/format';
 import type { AdminCategoryRow } from '../../types/rest';
-import { CATEGORY_ICONS, DEFAULT_ICON } from './constants';
+import { CATEGORY_ICON_OPTIONS, CategoryIcon, DEFAULT_CATEGORY_ICON as DEFAULT_ICON, categoryIconOption } from '../../lib/categoryIcons';
+import * as schemas from '../../lib/apiSchemas';
+import type { CategoryBody } from '../../lib/api.generated';
 
 interface CategoryForm {
     id: number | null;
@@ -21,7 +29,11 @@ interface CategoryForm {
 
 const CategoriesTab = ({ onChanged }: { onChanged: () => void }) => {
     const toast = useToast();
-    const list = useRest<AdminCategoryRow[]>('/admin/categories');
+    const [page, setPage] = useState(1);
+    const [search, setSearch] = useState('');
+    const [sort, setSort] = useState('id');
+    const term = useDebounced(cleanQuery(search));
+    const list = useRest('/admin/categories', schemas.paged(schemas.adminCategory), { search: term || undefined, sort, page, pageSize: ADMIN_PAGE_SIZE });
     const [modal, setModal] = useState<'add' | 'edit' | null>(null);
     const [form, setForm] = useState<CategoryForm>({ id: null, name: '', icon: DEFAULT_ICON });
     const [saving, setSaving] = useState(false);
@@ -39,10 +51,11 @@ const CategoriesTab = ({ onChanged }: { onChanged: () => void }) => {
 
     const save = async () => {
         const name = cleanQuery(form.name);
-        if (!name) return setNameError('Tên danh mục không được để trống.');
+        const invalid = fieldErrors(categorySchema, { name }).name;
+        if (invalid) return setNameError(invalid);
 
         setSaving(true);
-        const body = { name, icon: form.icon };
+        const body = { name, icon: form.icon } satisfies CategoryBody;
         const result = modal === 'add' ? await rest('/admin/categories', { method: 'POST', body }) : await rest(`/admin/categories/${form.id}`, { method: 'PUT', body });
         setSaving(false);
 
@@ -59,6 +72,8 @@ const CategoriesTab = ({ onChanged }: { onChanged: () => void }) => {
         onChanged();
     };
 
+    const cats = list.data?.items ?? [];
+
     const remove = async () => {
         if (!removing) return;
         setRemovingBusy(true);
@@ -68,17 +83,17 @@ const CategoriesTab = ({ onChanged }: { onChanged: () => void }) => {
 
         if (!result.ok) return toast(result.message || 'Không thể xóa danh mục', 'error');
         toast('Đã xóa danh mục');
-        list.reload();
+        // Deleting the only card of the last page leaves that page empty: go back one.
+        if (cats.length === 1 && page > 1) setPage(page - 1);
+        else list.reload();
         onChanged();
     };
-
-    const cats = list.data ?? [];
 
     return (
         <>
             <PageHead
                 title="Quản lý danh mục"
-                sub={list.data ? `${cats.length} danh mục hiện có` : undefined}
+                sub={list.data ? `${list.data.total} danh mục ${term ? 'phù hợp' : 'hiện có'}` : undefined}
                 action={
                     <Button onClick={() => open('add', { id: null, name: '', icon: DEFAULT_ICON })}>
                         <Plus className="size-4" aria-hidden="true" />
@@ -86,6 +101,32 @@ const CategoriesTab = ({ onChanged }: { onChanged: () => void }) => {
                     </Button>
                 }
             />
+
+            <div className="mb-4 flex flex-wrap gap-3">
+                <DenseInput
+                    aria-label="Tìm danh mục"
+                    type="search"
+                    value={search}
+                    onChange={(event) => {
+                        setSearch(event.target.value);
+                        setPage(1);
+                    }}
+                    placeholder="Tìm theo tên"
+                    className="max-w-xs"
+                />
+                <SortSelect
+                    value={sort}
+                    onChange={(value) => {
+                        setSort(value);
+                        setPage(1);
+                    }}
+                    options={[
+                        ['id', 'Thứ tự tạo'],
+                        ['name', 'Tên A → Z'],
+                        ['-jobs', 'Nhiều tin nhất'],
+                    ]}
+                />
+            </div>
 
             {list.error && !list.data ? (
                 <ErrorState message={list.error} onRetry={list.reload} className="rounded-card border border-line bg-surface" />
@@ -95,25 +136,31 @@ const CategoriesTab = ({ onChanged }: { onChanged: () => void }) => {
                     <Skeleton className="h-16" />
                 </div>
             ) : cats.length === 0 ? (
-                <EmptyState icon={FolderTree} title="Chưa có danh mục" className="rounded-card border border-line bg-surface">
-                    Nhấn “Thêm danh mục” để bắt đầu.
+                <EmptyState icon={FolderTree} title={term ? 'Không tìm thấy danh mục' : 'Chưa có danh mục'} className="rounded-card border border-line bg-surface">
+                    {term ? 'Thử đổi từ khóa tìm kiếm.' : 'Nhấn “Thêm danh mục” để bắt đầu.'}
                 </EmptyState>
             ) : (
                 <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                     {cats.map((c) => (
                         <li key={c.id} className="flex items-center gap-3 rounded-card border border-line bg-surface p-4">
-                            <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-sunken text-xl" aria-hidden="true">
-                                {c.icon}
+                            <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-sunken" aria-hidden="true">
+                                <CategoryIcon icon={c.icon} className="size-6" />
                             </span>
                             <div className="min-w-0 flex-1">
                                 <p className="truncate text-sm font-bold">{c.name}</p>
                                 <p className="tnum text-xs text-muted">{c.jobCount} bài đăng</p>
                             </div>
                             <div className="flex shrink-0 gap-2">
-                                <Button variant="soft" size="sm" aria-label={`Sửa danh mục ${c.name}`} onClick={() => open('edit', { id: c.id, name: c.name, icon: c.icon || DEFAULT_ICON })}>
+                                <Button
+                                    variant="soft"
+                                    size="sm"
+                                    className="h-11 lg:h-9"
+                                    aria-label={`Sửa danh mục ${c.name}`}
+                                    onClick={() => open('edit', { id: c.id, name: c.name, icon: categoryIconOption(c.icon).key })}
+                                >
                                     Sửa
                                 </Button>
-                                <Button variant="dangerSoft" size="sm" aria-label={`Xóa danh mục ${c.name}`} onClick={() => setRemoving(c)}>
+                                <Button variant="dangerSoft" size="sm" className="h-11 lg:h-9" aria-label={`Xóa danh mục ${c.name}`} onClick={() => setRemoving(c)}>
                                     Xóa
                                 </Button>
                             </div>
@@ -121,6 +168,8 @@ const CategoriesTab = ({ onChanged }: { onChanged: () => void }) => {
                     ))}
                 </ul>
             )}
+
+            {list.data && <Pagination page={page} pageSize={ADMIN_PAGE_SIZE} total={list.data.total} onPage={setPage} disabled={list.loading} />}
 
             {modal && (
                 <Dialog title={modal === 'add' ? 'Thêm danh mục mới' : 'Chỉnh sửa danh mục'} onClose={() => setModal(null)}>
@@ -141,31 +190,29 @@ const CategoriesTab = ({ onChanged }: { onChanged: () => void }) => {
                         <fieldset>
                             <legend className="mb-2 text-sm font-semibold">Biểu tượng</legend>
                             <div className="flex flex-wrap gap-2">
-                                {CATEGORY_ICONS.map((icon) => (
+                                {CATEGORY_ICON_OPTIONS.map(({ key, label, Icon }) => (
                                     <button
-                                        key={icon}
+                                        key={key}
                                         type="button"
-                                        aria-label={`Chọn biểu tượng ${icon}`}
-                                        aria-pressed={form.icon === icon}
-                                        onClick={() => setForm((f) => ({ ...f, icon }))}
+                                        aria-label={`Chọn biểu tượng ${label}`}
+                                        aria-pressed={form.icon === key}
+                                        onClick={() => setForm((f) => ({ ...f, icon: key }))}
                                         className={cx(
-                                            'flex size-11 items-center justify-center rounded-control border-2 text-xl focus-ring',
-                                            form.icon === icon ? 'border-ink bg-sunken' : 'border-line hover:bg-sunken',
+                                            'flex size-11 items-center justify-center rounded-control border-2 focus-ring',
+                                            form.icon === key ? 'border-ink bg-sunken' : 'border-line hover:bg-sunken',
                                         )}
                                     >
-                                        {icon}
+                                        <Icon className="size-5" aria-hidden="true" />
                                     </button>
                                 ))}
                             </div>
                         </fieldset>
                         <div className="flex items-center gap-3 rounded-control bg-sunken px-4 py-3">
-                            <span className="text-xl" aria-hidden="true">
-                                {form.icon}
-                            </span>
+                            <CategoryIcon icon={form.icon} className="size-5" />
                             <span className="text-sm font-bold">{form.name || 'Xem trước danh mục'}</span>
                         </div>
                         <div className="flex justify-end gap-3">
-                            <Button variant="outline" onClick={() => setModal(null)}>
+                            <Button variant="secondary" onClick={() => setModal(null)}>
                                 Hủy
                             </Button>
                             <Button loading={saving} onClick={() => void save()}>

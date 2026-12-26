@@ -18,6 +18,7 @@ const pending: AdminJobRow = {
     createdAt: '2026-12-01T00:00:00',
     deadline: '2099-01-01',
     applicationCount: 0,
+    rejectReason: null,
     categoryId: null,
     categoryName: null,
     categoryIcon: null,
@@ -31,7 +32,19 @@ describe('admin JobsTab', () => {
         renderApp(<JobsTab stats={stats} onChanged={() => undefined} version={0} />);
 
         expect(await screen.findByRole('button', { name: /Chờ duyệt\s*\(1\)/ })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: /Đã đóng\s*\(2\)/ })).toBeInTheDocument();
+        // NEW-52: no count for closed: the stats do not tell closed and rejected apart.
+        expect(screen.getByRole('button', { name: 'Đã đóng' })).toBeInTheDocument();
+    });
+
+    it('rejects a pending job with the typed reason (NEW-52)', async () => {
+        const calls = mockFetch({ 'GET /api/v1/admin/jobs': list([pending]), 'POST /api/v1/admin/jobs/21/reject': { status: 204 } });
+        renderApp(<JobsTab stats={stats} onChanged={() => undefined} version={0} />);
+
+        await userEvent.click(await screen.findByRole('button', { name: 'Từ chối' }));
+        await userEvent.type(screen.getByLabelText(/Lý do từ chối/), 'Thiếu mức lương');
+        await userEvent.click(screen.getByRole('button', { name: 'Từ chối bài đăng' }));
+
+        await waitFor(() => expect(calls.find((call) => call.method === 'POST')?.body).toEqual({ reason: 'Thiếu mức lương' }));
     });
 
     it('approves a pending job through the approve route — the step that makes it public', async () => {
@@ -56,7 +69,7 @@ describe('admin JobsTab', () => {
         expect(onChanged).toHaveBeenCalled();
     });
 
-    it('warns how many applications a deletion removes', async () => {
+    it('says how many applications a deletion keeps', async () => {
         mockFetch({ 'GET /api/v1/admin/jobs': list([{ ...pending, applicationCount: 4 }]) });
         renderApp(<JobsTab stats={stats} onChanged={() => undefined} version={0} />);
 

@@ -14,11 +14,13 @@ namespace JobHot.Api.Infrastructure;
 /// </summary>
 public sealed class AccessTokenIssuer(IOptionsMonitor<BearerTokenOptions> bearerOptions, IOptions<AuthOptions> authOptions, TimeProvider clock)
 {
-    public IssuedToken Issue(AuthenticatedUser user)
+    public TimeSpan Lifetime => TimeSpan.FromMinutes(authOptions.Value.AccessTokenMinutes);
+
+    public IssuedToken Issue(AuthenticatedUser user, string sessionId)
     {
         var scheme = BearerTokenDefaults.AuthenticationScheme;
         var now = clock.GetUtcNow();
-        var lifetime = TimeSpan.FromMinutes(authOptions.Value.AccessTokenMinutes);
+        var lifetime = Lifetime;
 
         var identity = new ClaimsIdentity(
             [
@@ -26,6 +28,7 @@ public sealed class AccessTokenIssuer(IOptionsMonitor<BearerTokenOptions> bearer
                 new Claim(ClaimTypes.Email, user.Email),
                 new Claim(ClaimTypes.Name, user.Name),
                 new Claim(ClaimTypes.Role, user.Role.ToDb()),
+                new Claim(CurrentUser.SessionClaim, sessionId),
                 // Issue time in whole seconds: a token older than the account's last password change is refused (SEC-16).
                 new Claim(CurrentUser.IssuedAtClaim, now.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer64),
             ],

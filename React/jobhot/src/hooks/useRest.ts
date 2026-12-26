@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { rest } from '../lib/api';
+import type { z } from '../lib/zod';
 
 type Query = Record<string, string | number | boolean | null | undefined>;
 
@@ -26,7 +27,7 @@ interface Settled<T> {
  * State is only written when a request settles (never synchronously inside the effect); `loading` and `error` are derived
  * by comparing the settled request with the one that is current.
  */
-export const useRest = <T>(path: string | null, query?: Query): RestState<T> => {
+export const useRest = <T>(path: string | null, schema: z.ZodMiniType<T>, query?: Query): RestState<T> => {
     const queryKey = JSON.stringify(query ?? {});
     const [nonce, setNonce] = useState(0);
     const [settled, setSettled] = useState<Settled<T> | null>(null);
@@ -37,7 +38,7 @@ export const useRest = <T>(path: string | null, query?: Query): RestState<T> => 
         if (path === null || requestKey === null) return undefined;
 
         const controller = new AbortController();
-        void rest<T>(path, { query: JSON.parse(queryKey) as Query, signal: controller.signal }).then((result) => {
+        void rest(path, { schema, query: JSON.parse(queryKey) as Query, signal: controller.signal }).then((result) => {
             if (controller.signal.aborted) return;
 
             setSettled((previous) => ({
@@ -48,7 +49,7 @@ export const useRest = <T>(path: string | null, query?: Query): RestState<T> => 
         });
 
         return () => controller.abort();
-    }, [path, queryKey, requestKey]);
+    }, [path, schema, queryKey, requestKey]);
 
     const reload = useCallback(() => setNonce((value) => value + 1), []);
 

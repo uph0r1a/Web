@@ -1,4 +1,5 @@
 using JobHot.Application.Abstractions;
+using JobHot.Application.Files;
 using JobHot.Application.Seeker;
 using JobHot.Domain;
 
@@ -99,6 +100,8 @@ public sealed class SeekerServiceRecommendedTests
         public Task RemoveAsync(int userId, int jobId, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<IReadOnlyList<SavedJob>> ListAsync(int userId, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<PagedResult<SavedJob>> ListPageAsync(int userId, int page, int pageSize, CancellationToken ct) => throw new NotSupportedException();
     }
 
     private sealed class NoApplications : IApplicationRepository
@@ -108,5 +111,7 @@ public sealed class SeekerServiceRecommendedTests
         public Task<bool> TryCreateAsync(int userId, int jobId, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<IReadOnlyList<AppliedJob>> ListForUserAsync(int userId, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<PagedResult<AppliedJob>> ListPageAsync(int userId, int page, int pageSize, CancellationToken ct) => throw new NotSupportedException();
     }
 }

@@ -6,42 +6,48 @@ namespace JobHot.Infrastructure.Persistence;
 
 internal sealed class EfEmployerRepository(JobHotDbContext db) : IEmployerRepository
 {
-    // ---- company (stored on the employer's user row in the legacy schema) -----------------------------------------
+    // ---- company (its own row since patch 004; the employer is addressed by the id of their USER account) ------------
     public Task<EmployerCompany?> GetCompanyAsync(int employerId, CancellationToken ct) =>
-        db.Users.AsNoTracking().Where(u => u.Id == employerId)
-            .Select(u => new EmployerCompany(u.FullName, u.Email, u.Company, u.Industry, u.Phone, u.Address, u.Bio, u.Website, u.CompanySize))
+        db.Users.AsNoTracking().Where(u => u.Id == employerId && u.DeletedAt == null)
+            .Select(u => new EmployerCompany(
+                u.FullName, u.Email,
+                u.Employer == null ? null : u.Employer.Name,
+                u.Employer == null ? null : u.Employer.Industry,
+                u.Employer == null ? null : u.Employer.Phone,
+                u.Employer == null ? null : u.Employer.Address,
+                u.Employer == null ? null : u.Employer.Description,
+                u.Employer == null ? null : u.Employer.Website,
+                u.Employer == null ? null : u.Employer.CompanySize))
             .FirstOrDefaultAsync(ct);
 
     public async Task<bool> UpdateCompanyAsync(int employerId, CompanyUpdate update, CancellationToken ct)
     {
-        // Same "update without loading" pattern as the seeker profile: only the named columns are written.
-        var stub = new UserEntity
-        {
-            Id = employerId,
-            Company = update.Company,
-            Phone = update.Phone,
-            Address = update.Address,
-            Website = update.Website,
-            CompanySize = update.CompanySize,
-            Industry = update.Industry,
-            Bio = update.Bio,
-        };
-        db.Users.Attach(stub);
-        var entry = db.Entry(stub);
+        if (!await db.Users.AnyAsync(u => u.Id == employerId && u.DeletedAt == null, ct)) return false;
 
-        foreach (var column in new[]
+        // Upsert: an account promoted to employer by an administrator (or created before patch 004) has no company row yet.
+        var company = await db.Employers.FirstOrDefaultAsync(e => e.UserId == employerId, ct);
+        var now = DateTime.UtcNow;
+        if (company is null)
         {
-            nameof(UserEntity.Company), nameof(UserEntity.Phone), nameof(UserEntity.Address), nameof(UserEntity.Website),
-            nameof(UserEntity.CompanySize), nameof(UserEntity.Industry), nameof(UserEntity.Bio),
-        })
-        {
-            entry.Property(column).IsModified = true;
+            company = new EmployerEntity { UserId = employerId, CreatedAt = now };
+            db.Employers.Add(company);
         }
+
+        company.Name = update.Company;
+        company.Phone = update.Phone;
+        company.Address = update.Address;
+        company.Website = update.Website;
+        company.CompanySize = update.CompanySize;
+        company.Industry = update.Industry;
+        company.Description = update.Bio;
+        company.UpdatedAt = now;
 
         if (update.Email is not null)
         {
-            stub.Email = update.Email;
-            entry.Property(nameof(UserEntity.Email)).IsModified = true;
+            // "Update without loading": only the e-mail column of the user row is written (the other columns are never read).
+            var stub = new UserEntity { Id = employerId, Email = update.Email };
+            db.Users.Attach(stub);
+            db.Entry(stub).Property(nameof(UserEntity.Email)).IsModified = true;
         }
 
         try
@@ -56,9 +62,23 @@ internal sealed class EfEmployerRepository(JobHotDbContext db) : IEmployerReposi
     }
 
     // ---- jobs -----------------------------------------------------------------------------------------------------
+    /// <summary>The employer's own, not deleted postings. Ownership = the company row of this user account.</summary>
+    private IQueryable<JobEntity> OwnJobs(int employerId) =>
+        db.Jobs.Where(j => j.Employer != null && j.Employer.UserId == employerId && j.DeletedAt == null);
+
+    /// <summary>
+    /// Same set as <see cref="OwnJobs"/>, written with an EXISTS subquery instead of a navigation: <c>ExecuteUpdate</c> then becomes a plain
+    /// <c>UPDATE … WHERE EXISTS (…)</c> that MariaDB runs without a join in the UPDATE.
+    /// </summary>
+    private IQueryable<JobEntity> OwnJobsForWrite(int employerId) =>
+        db.Jobs.Where(j => j.DeletedAt == null && db.Employers.Any(e => e.Id == j.CompanyId && e.UserId == employerId));
+
+    private IQueryable<ApplicationEntity> OwnApplications(int employerId) =>
+        db.Applications.Where(a => a.Job.Employer != null && a.Job.Employer.UserId == employerId && a.Job.DeletedAt == null);
+
     public async Task<PagedResult<EmployerJobSummary>> ListJobsAsync(int employerId, JobStatus? status, int page, int pageSize, CancellationToken ct)
     {
-        var query = db.Jobs.AsNoTracking().Where(j => j.EmployerId == employerId);
+        var query = OwnJobs(employerId).AsNoTracking();
         if (status is { } wanted) query = query.Where(j => j.Status == wanted);
 
         var total = await query.CountAsync(ct);
@@ -68,22 +88,27 @@ internal sealed class EfEmployerRepository(JobHotDbContext db) : IEmployerReposi
             .Select(j => new EmployerJobSummary(
                 j.Id, j.Title, j.Location, j.WorkType, j.Level, j.Salary, j.Status, j.Deadline, j.CreatedAt,
                 j.Category == null ? null : j.Category.Name,
-                db.Applications.Count(a => a.JobId == j.Id)))
+                db.Applications.Count(a => a.JobId == j.Id),
+                j.RejectReason))
             .ToListAsync(ct);
 
         return new PagedResult<EmployerJobSummary>(items, total);
     }
 
     public Task<Job?> FindOwnedJobAsync(int employerId, int jobId, CancellationToken ct) =>
-        db.Jobs.AsNoTracking().Where(j => j.Id == jobId && j.EmployerId == employerId).Select(EfJobRepository.ToDomain).FirstOrDefaultAsync(ct);
+        OwnJobs(employerId).AsNoTracking().Where(j => j.Id == jobId).Select(EfJobRepository.ToDomain).FirstOrDefaultAsync(ct);
 
     public Task<bool> CategoryExistsAsync(int categoryId, CancellationToken ct) => db.Categories.AnyAsync(c => c.Id == categoryId, ct);
 
     public async Task<int> CreateJobAsync(int employerId, NewJob job, CancellationToken ct)
     {
+        // The service has already checked that the company has a name, which only exists on a company row.
+        var companyId = await db.Employers.Where(e => e.UserId == employerId).Select(e => (int?)e.Id).FirstOrDefaultAsync(ct)
+            ?? throw new InvalidOperationException("The employer has no company row.");
+
         var entity = new JobEntity
         {
-            EmployerId = employerId,
+            CompanyId = companyId,
             Status = JobStatus.Pending,
             Applicants = 0,
             Company = job.Company,
@@ -101,7 +126,7 @@ internal sealed class EfEmployerRepository(JobHotDbContext db) : IEmployerReposi
 
     public async Task<bool> UpdateJobAsync(int employerId, int jobId, JobFields fields, CancellationToken ct)
     {
-        var entity = await db.Jobs.FirstOrDefaultAsync(j => j.Id == jobId && j.EmployerId == employerId, ct);
+        var entity = await OwnJobs(employerId).FirstOrDefaultAsync(j => j.Id == jobId, ct);
         if (entity is null) return false;
 
         Apply(entity, fields);
@@ -110,18 +135,20 @@ internal sealed class EfEmployerRepository(JobHotDbContext db) : IEmployerReposi
     }
 
     public async Task<bool> SetJobStatusAsync(int employerId, int jobId, JobStatus status, CancellationToken ct) =>
-        await db.Jobs.Where(j => j.Id == jobId && j.EmployerId == employerId)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(j => j.Status, status), ct) > 0;
+        await OwnJobsForWrite(employerId).Where(j => j.Id == jobId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(j => j.Status, status).SetProperty(j => j.RejectReason, (string?)null), ct) > 0;
 
     public async Task<DeleteJobOutcome> DeleteJobWithoutApplicationsAsync(int employerId, int jobId, CancellationToken ct)
     {
-        // One statement: the NOT EXISTS guard and the delete cannot be separated by a concurrent application.
-        var deleted = await db.Jobs
-            .Where(j => j.Id == jobId && j.EmployerId == employerId && !db.Applications.Any(a => a.JobId == j.Id))
-            .ExecuteDeleteAsync(ct);
+        // Soft delete (patch 004), still in ONE statement: the NOT EXISTS guard and the write cannot be separated by a concurrent application.
+        // The posting is closed as well, so nothing that still points at it can show it as open.
+        var now = DateTime.UtcNow;
+        var deleted = await OwnJobsForWrite(employerId)
+            .Where(j => j.Id == jobId && !db.Applications.Any(a => a.JobId == j.Id))
+            .ExecuteUpdateAsync(setters => setters.SetProperty(j => j.DeletedAt, (DateTime?)now).SetProperty(j => j.Status, JobStatus.Closed), ct);
         if (deleted > 0) return DeleteJobOutcome.Deleted;
 
-        var stillThere = await db.Jobs.AnyAsync(j => j.Id == jobId && j.EmployerId == employerId, ct);
+        var stillThere = await OwnJobs(employerId).AnyAsync(j => j.Id == jobId, ct);
         return stillThere ? DeleteJobOutcome.HasApplications : DeleteJobOutcome.NotFound;
     }
 
@@ -133,8 +160,13 @@ internal sealed class EfEmployerRepository(JobHotDbContext db) : IEmployerReposi
         entity.Benefits = f.Benefits;
         entity.Responsibilities = f.Responsibilities;
         entity.Salary = f.Salary;
+        entity.SalaryMin = f.SalaryMin;
+        entity.SalaryMax = f.SalaryMax;
+        entity.SalaryCurrency = f.SalaryCurrency;
+        entity.SalaryNegotiable = f.SalaryNegotiable;
         entity.Location = f.Location;
         entity.WorkType = f.WorkType;
+        entity.WorkMode = f.WorkMode;
         entity.Level = f.Level;
         entity.CategoryId = f.CategoryId;
         entity.Quantity = f.Quantity;
@@ -146,7 +178,7 @@ internal sealed class EfEmployerRepository(JobHotDbContext db) : IEmployerReposi
     // ---- applicants -----------------------------------------------------------------------------------------------
     public async Task<PagedResult<Applicant>> ListApplicantsAsync(int employerId, int? jobId, ApplicationStatus? status, int page, int pageSize, CancellationToken ct)
     {
-        var query = db.Applications.AsNoTracking().Where(a => a.Job.EmployerId == employerId);
+        var query = OwnApplications(employerId).AsNoTracking();
         if (jobId is { } id) query = query.Where(a => a.JobId == id);
         if (status is { } wanted) query = query.Where(a => a.Status == wanted);
 
@@ -157,7 +189,9 @@ internal sealed class EfEmployerRepository(JobHotDbContext db) : IEmployerReposi
             .Select(a => new Applicant(
                 a.Id, a.JobId, a.Job.Title, a.Status, a.AppliedAt, a.UserId,
                 a.User.FullName, a.User.Email, a.User.Phone, a.User.Address, a.User.Position, a.User.Experience, a.User.Skills,
-                a.User.CvData != null, a.User.CvName)) // `CvData != null` becomes IS NOT NULL: the CV bytes are never loaded for the list
+                // The application's own CV, else the candidate's current one.
+                a.CvFileId != null || a.User.CvFileId != null,
+                a.CvFile != null ? a.CvFile.OriginalName : a.User.CvFile != null ? a.User.CvFile.OriginalName : null))
             .ToListAsync(ct);
 
         return new PagedResult<Applicant>(items, total);
@@ -165,7 +199,7 @@ internal sealed class EfEmployerRepository(JobHotDbContext db) : IEmployerReposi
 
     public async Task<bool> UpdateApplicationStatusAsync(int employerId, int applicationId, ApplicationStatus status, CancellationToken ct)
     {
-        var owned = await db.Applications.AnyAsync(a => a.Id == applicationId && a.Job.EmployerId == employerId, ct);
+        var owned = await OwnApplications(employerId).AnyAsync(a => a.Id == applicationId, ct);
         if (!owned) return false;
 
         await db.Applications.Where(a => a.Id == applicationId).ExecuteUpdateAsync(setters => setters.SetProperty(a => a.Status, status), ct);
@@ -173,19 +207,22 @@ internal sealed class EfEmployerRepository(JobHotDbContext db) : IEmployerReposi
     }
 
     public Task<ApplicationCv?> FindApplicantCvAsync(int employerId, int applicationId, CancellationToken ct) =>
-        db.Applications.AsNoTracking().Where(a => a.Id == applicationId && a.Job.EmployerId == employerId)
-            .Select(a => new ApplicationCv(a.User.CvData, a.User.CvName))
+        OwnApplications(employerId).AsNoTracking().Where(a => a.Id == applicationId)
+            .Select(a => new ApplicationCv(
+                a.CvFile != null ? a.CvFile.StorageKey : a.User.CvFile != null ? a.User.CvFile.StorageKey : null,
+                a.CvFile != null ? a.CvFile.ContentType : a.User.CvFile != null ? a.User.CvFile.ContentType : null,
+                a.CvFile != null ? a.CvFile.OriginalName : a.User.CvFile != null ? a.User.CvFile.OriginalName : null))
             .FirstOrDefaultAsync(ct);
 
     public async Task<EmployerSummary> GetSummaryAsync(int employerId, CancellationToken ct)
     {
         // Six small indexed counts: simple enough that every one is a single COUNT(*) with no grouping.
-        var active = await db.Jobs.CountAsync(j => j.EmployerId == employerId && j.Status == JobStatus.Active, ct);
-        var pending = await db.Jobs.CountAsync(j => j.EmployerId == employerId && j.Status == JobStatus.Pending, ct);
-        var closed = await db.Jobs.CountAsync(j => j.EmployerId == employerId && j.Status == JobStatus.Closed, ct);
-        var applicants = await db.Applications.CountAsync(a => a.Job.EmployerId == employerId, ct);
-        var fresh = await db.Applications.CountAsync(a => a.Job.EmployerId == employerId && a.Status == ApplicationStatus.New, ct);
-        var shortlisted = await db.Applications.CountAsync(a => a.Job.EmployerId == employerId && a.Status == ApplicationStatus.Shortlisted, ct);
+        var active = await OwnJobs(employerId).CountAsync(j => j.Status == JobStatus.Active, ct);
+        var pending = await OwnJobs(employerId).CountAsync(j => j.Status == JobStatus.Pending, ct);
+        var closed = await OwnJobs(employerId).CountAsync(j => j.Status == JobStatus.Closed, ct);
+        var applicants = await OwnApplications(employerId).CountAsync(ct);
+        var fresh = await OwnApplications(employerId).CountAsync(a => a.Status == ApplicationStatus.New, ct);
+        var shortlisted = await OwnApplications(employerId).CountAsync(a => a.Status == ApplicationStatus.Shortlisted, ct);
 
         return new EmployerSummary(active, pending, closed, applicants, fresh, shortlisted);
     }

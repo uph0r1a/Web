@@ -12,14 +12,17 @@
 #   - the key ring directory /var/lib/jobhot/keys exists and belongs to the app user, so a named volume mounted there is writable by it. Mount one and set
 #     DataProtection__KeysPath=/var/lib/jobhot/keys; the image does not set it for you on purpose, because the start-up check that catches a forgotten
 #     volume (tokens would all be lost at every redeploy) would then never fire.
+#   - the same for uploaded CVs and avatars: /var/lib/jobhot/files exists and belongs to the app user; mount a named volume there and set
+#     Storage__Path=/var/lib/jobhot/files (the API refuses to start in Production without it, and the files belong in the backup with the database dump).
 #   - Alpine with ICU: the code normalises Vietnamese text (Input.Clean uses Unicode normalisation), which needs ICU, so globalization stays ON and the image
 #     carries icu-libs and tzdata. wget (busybox) is what the HEALTHCHECK uses.
 # The base images are pinned to exact versions (a tag moves only when you change it here, so a rebuild cannot silently change the runtime); bump them deliberately
 # and rebuild to take .NET security patches (NEW-84 covers who watches for them).
-# NOT BUILT in the sandbox that wrote it (no Docker daemon, no .NET SDK, mcr.microsoft.com unreachable, so the tags below were not looked up):
+# Tags (DEP-20): Microsoft publishes fixed runtime tags only with the Alpine version in them (`10.0.0-alpine3.22`); `10.0.0-alpine` is not one of them, and that was the
+# likely first build failure (a public Dockerfile uses sdk:10.0.100-alpine3.22 with aspnet:10.0.0-alpine3.22; the MCR tag list shows 10.0-alpine and 10.0.301-alpine3.23). Not built here (no Docker daemon, no .NET SDK):
 # scripts/smoke-api-image.sh builds it, starts it against a real MariaDB and checks it, and CI runs that (job `api-image`).
 ARG DOTNET_SDK_TAG=10.0.100
-ARG DOTNET_RUNTIME_TAG=10.0.0-alpine
+ARG DOTNET_RUNTIME_TAG=10.0.0-alpine3.22
 
 # ---- build: restore (cached while the project files do not change), then publish ----
 FROM mcr.microsoft.com/dotnet/sdk:${DOTNET_SDK_TAG} AS build
@@ -39,8 +42,8 @@ RUN --mount=type=cache,target=/root/.nuget/packages \
 # ---- runtime: ASP.NET Core and the published app, nothing else ----
 FROM mcr.microsoft.com/dotnet/aspnet:${DOTNET_RUNTIME_TAG} AS runtime
 RUN apk add --no-cache icu-libs tzdata \
-    && mkdir -p /var/lib/jobhot/keys \
-    && chown "$APP_UID" /var/lib/jobhot/keys
+    && mkdir -p /var/lib/jobhot/keys /var/lib/jobhot/files \
+    && chown "$APP_UID" /var/lib/jobhot/keys /var/lib/jobhot/files
 ENV ASPNETCORE_URLS=http://+:8080 \
     DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=false
 WORKDIR /app

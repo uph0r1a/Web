@@ -1,13 +1,16 @@
+import SkipLink from '../ui/SkipLink';
 import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { Menu, X, ChevronDown, Bookmark, FileText, UserRound, LayoutDashboard, LogOut } from 'lucide-react';
+import { Menu, MessageSquare, X, ChevronDown, Bookmark, FileText, UserRound, LayoutDashboard, LogOut, type LucideIcon } from 'lucide-react';
 import Logo from '../ui/Logo';
 import Button from '../ui/Button';
 import Avatar from '../ui/Avatar';
-import { clearSession, homePathFor, useSession, type Session } from '../../lib/auth';
+import { signOut, useSession, type Session } from '../../lib/auth';
 import { cx } from '../../lib/format';
+import { canOpen, type RoutePath } from '../../routes/manifest';
+import type { Role } from '../../types/api';
 
-const NAV = [
+const NAV: Array<{ to: RoutePath; label: string }> = [
     { to: '/jobs', label: 'Việc làm' },
     { to: '/companies', label: 'Công ty' },
     { to: '/about', label: 'Về JobHot' },
@@ -18,13 +21,35 @@ const navClass = ({ isActive }: { isActive: boolean }): string =>
 
 const menuItem = 'flex min-h-11 w-full items-center gap-3 rounded-control px-3 text-left text-[15px] font-semibold text-ink hover:bg-sunken focus-ring';
 
+// The same links in the desktop account menu and the phone menu: the tab bar is hidden on some pages and has no place for messages.
+const ACCOUNT_LINKS: Array<{ to: RoutePath; label: string; icon: LucideIcon }> = [
+    { to: '/overview', label: 'Tổng quan', icon: LayoutDashboard },
+    { to: '/account', label: 'Hồ sơ của tôi', icon: UserRound },
+    { to: '/saved', label: 'Việc làm đã lưu', icon: Bookmark },
+    { to: '/applications', label: 'Đơn ứng tuyển', icon: FileText },
+    { to: '/employer', label: 'Bảng điều khiển', icon: LayoutDashboard },
+    { to: '/admin', label: 'Bảng điều khiển', icon: LayoutDashboard },
+    { to: '/messages', label: 'Tin nhắn', icon: MessageSquare },
+    { to: '/settings', label: 'Cài đặt tài khoản', icon: UserRound },
+];
+
+const AccountLinks = ({ role }: { role: Role | null }) =>
+    ACCOUNT_LINKS.filter(({ to }) => canOpen(to, role)).map(({ to, label, icon: Icon }) => (
+        <Link key={to} to={to} className={menuItem}>
+            <Icon className="size-5" aria-hidden="true" />
+            {label}
+        </Link>
+    ));
+
 const AccountMenu = ({ session, onLogout }: { session: Session; onLogout: () => void }) => {
     const [open, setOpen] = useState(false);
     const ref = useRef<HTMLDivElement>(null);
     const { pathname } = useLocation();
     const displayName = session.name || 'Tài khoản';
 
-    useEffect(() => { setOpen(false); }, [pathname]);
+    useEffect(() => {
+        setOpen(false);
+    }, [pathname]);
 
     useEffect(() => {
         if (!open) return undefined;
@@ -44,29 +69,30 @@ const AccountMenu = ({ session, onLogout }: { session: Session; onLogout: () => 
 
     return (
         <div className="relative" ref={ref}>
-            <button type="button" aria-expanded={open} aria-controls="account-menu" onClick={() => setOpen((value) => !value)} className="flex h-11 items-center gap-2.5 rounded-control border-[1.5px] border-ink pl-1.5 pr-3 focus-ring hover:bg-sunken">
+            <button
+                type="button"
+                aria-expanded={open}
+                aria-controls="account-menu"
+                onClick={() => setOpen((value) => !value)}
+                className="flex h-11 items-center gap-2.5 rounded-control border-[1.5px] border-ink pl-1.5 pr-3 focus-ring hover:bg-sunken"
+            >
                 <Avatar name={displayName} src={session.avatar} size="sm" />
                 <span className="max-w-32 truncate text-sm font-semibold">{displayName}</span>
                 <ChevronDown className={cx('size-4 transition-transform', open && 'rotate-180')} aria-hidden="true" />
             </button>
 
             {open && (
-                <div id="account-menu" className="animate-pop absolute right-0 top-full mt-2 z-50 w-72 rounded-card border border-line bg-surface p-2 shadow-menu">
+                <div id="account-menu" className="animate-pop absolute right-0 top-full mt-2 z-50 w-72 rounded-card border border-line bg-surface p-2 shadow-(--shadow-menu)">
                     <div className="border-b border-line px-3 pb-3 pt-2">
                         <p className="truncate text-[15px] font-bold">{displayName}</p>
                         {session.email && <p className="truncate text-[13px] text-muted">{session.email}</p>}
                     </div>
                     <div className="flex flex-col gap-0.5 pt-2">
-                        {session.role === 'user' ? (
-                            <>
-                                <Link to="/account" className={menuItem}><UserRound className="size-5" aria-hidden="true" />Hồ sơ của tôi</Link>
-                                <Link to="/saved" className={menuItem}><Bookmark className="size-5" aria-hidden="true" />Việc làm đã lưu</Link>
-                                <Link to="/applications" className={menuItem}><FileText className="size-5" aria-hidden="true" />Đơn ứng tuyển</Link>
-                            </>
-                        ) : (
-                            <Link to={homePathFor(session.role)} className={menuItem}><LayoutDashboard className="size-5" aria-hidden="true" />Bảng điều khiển</Link>
-                        )}
-                        <button type="button" onClick={onLogout} className={cx(menuItem, 'text-danger')}><LogOut className="size-5" aria-hidden="true" />Đăng xuất</button>
+                        <AccountLinks role={session.role} />
+                        <button type="button" onClick={onLogout} className={cx(menuItem, 'text-danger')}>
+                            <LogOut className="size-5" aria-hidden="true" />
+                            Đăng xuất
+                        </button>
                     </div>
                 </div>
             )}
@@ -80,24 +106,45 @@ const SiteHeader = () => {
     const { pathname } = useLocation();
     const [mobileOpen, setMobileOpen] = useState(false);
 
-    useEffect(() => { setMobileOpen(false); }, [pathname]);
+    const toggleRef = useRef<HTMLButtonElement>(null);
+
+    useEffect(() => {
+        setMobileOpen(false);
+    }, [pathname]);
+
+    useEffect(() => {
+        if (!mobileOpen) return undefined;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape') return;
+            setMobileOpen(false);
+            toggleRef.current?.focus();
+        };
+        document.addEventListener('keydown', onKeyDown);
+        return () => document.removeEventListener('keydown', onKeyDown);
+    }, [mobileOpen]);
 
     const handleLogout = () => {
-        clearSession();
+        signOut();
         void navigate('/');
     };
 
     return (
-        <div className="sticky top-0 z-40 px-4 pt-3 md:px-0 md:pt-4">
-            <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-2 focus:z-50 focus:rounded-control focus:bg-ink focus:px-4 focus:py-2 focus:text-cream">Bỏ qua đến nội dung</a>
+        // Above the tab bar while the phone menu is open, or its lower links would be under the bar on a short screen.
+        <div className={cx('sticky top-0 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] md:px-0 md:pt-[max(1rem,env(safe-area-inset-top))]', mobileOpen ? 'z-50' : 'z-40')}>
+            <SkipLink />
 
-            <div className="mx-auto w-full max-w-[1200px] md:px-12">
+            <div className="mx-auto w-full max-w-wide md:px-12">
                 <header className="glass relative rounded-[20px]">
-                    <div className="flex h-16 items-center gap-8 px-4 md:px-6">
+                    {/* 62 px plus the 1 px glass border above and below: the bar is 64 px (NEW-58). */}
+                    <div className="flex h-[62px] items-center gap-8 px-4 md:px-6">
                         <Logo />
 
                         <nav aria-label="Điều hướng chính" className="hidden flex-1 items-center gap-7 md:flex">
-                            {NAV.map(({ to, label }) => <NavLink key={to} to={to} className={navClass}>{label}</NavLink>)}
+                            {NAV.map(({ to, label }) => (
+                                <NavLink key={to} to={to} className={navClass}>
+                                    {label}
+                                </NavLink>
+                            ))}
                         </nav>
 
                         <div className="ml-auto hidden items-center gap-3 md:flex">
@@ -105,34 +152,55 @@ const SiteHeader = () => {
                                 <AccountMenu session={session} onLogout={handleLogout} />
                             ) : (
                                 <>
-                                    <Button as={Link} to="/login" variant="outline" size="sm" className="h-10 rounded-xl">Đăng nhập</Button>
-                                    <Button as={Link} to="/register" className="h-10">Đăng ký</Button>
+                                    <Button as={Link} to="/login" variant="secondary" size="sm" className="h-11 rounded-xl">
+                                        Đăng nhập
+                                    </Button>
+                                    <Button as={Link} to="/register" className="h-11">
+                                        Đăng ký
+                                    </Button>
                                 </>
                             )}
                         </div>
 
-                        <button type="button" aria-label={mobileOpen ? 'Đóng menu' : 'Mở menu'} aria-expanded={mobileOpen} aria-controls="mobile-menu" onClick={() => setMobileOpen((value) => !value)} className="ml-auto flex size-11 items-center justify-center rounded-control focus-ring hover:bg-sunken md:hidden">
+                        <button
+                            ref={toggleRef}
+                            type="button"
+                            aria-label={mobileOpen ? 'Đóng menu' : 'Mở menu'}
+                            aria-expanded={mobileOpen}
+                            aria-controls="mobile-menu"
+                            onClick={() => setMobileOpen((value) => !value)}
+                            className="ml-auto flex size-11 items-center justify-center rounded-control focus-ring hover:bg-sunken md:hidden"
+                        >
                             {mobileOpen ? <X className="size-6" aria-hidden="true" /> : <Menu className="size-6" aria-hidden="true" />}
                         </button>
                     </div>
 
                     {mobileOpen && (
-                        <div id="mobile-menu" className="border-t border-line px-4 pb-4 pt-2 md:hidden">
+                        <div id="mobile-menu" className="max-h-[calc(100dvh-7rem)] overflow-y-auto border-t border-line px-4 pb-4 pt-2 md:hidden">
                             <nav aria-label="Điều hướng chính (di động)" className="flex flex-col">
                                 {NAV.map(({ to, label }) => (
-                                    <NavLink key={to} to={to} className={({ isActive }) => cx(menuItem, isActive && 'bg-sunken')}>{label}</NavLink>
+                                    <NavLink key={to} to={to} className={({ isActive }) => cx(menuItem, isActive && 'bg-sunken')}>
+                                        {label}
+                                    </NavLink>
                                 ))}
                             </nav>
                             <div className="mt-2 flex flex-col gap-2 border-t border-line pt-3">
                                 {session.isLoggedIn ? (
                                     <>
-                                        {session.role !== 'user' && <Link to={homePathFor(session.role)} className={menuItem}><LayoutDashboard className="size-5" aria-hidden="true" />Bảng điều khiển</Link>}
-                                        <button type="button" onClick={handleLogout} className={cx(menuItem, 'text-danger')}><LogOut className="size-5" aria-hidden="true" />Đăng xuất</button>
+                                        <AccountLinks role={session.role} />
+                                        <button type="button" onClick={handleLogout} className={cx(menuItem, 'text-danger')}>
+                                            <LogOut className="size-5" aria-hidden="true" />
+                                            Đăng xuất
+                                        </button>
                                     </>
                                 ) : (
                                     <>
-                                        <Button as={Link} to="/login" variant="outline" size="lg" block>Đăng nhập</Button>
-                                        <Button as={Link} to="/register" size="lg" block>Đăng ký</Button>
+                                        <Button as={Link} to="/login" variant="secondary" size="lg" block>
+                                            Đăng nhập
+                                        </Button>
+                                        <Button as={Link} to="/register" size="lg" block>
+                                            Đăng ký
+                                        </Button>
                                     </>
                                 )}
                             </div>

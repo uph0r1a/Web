@@ -7,6 +7,8 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/JobHot.Application.Tests/JobHot.Application.Tests.csproj" />
+    <Project Path="tests/JobHot.Infrastructure.Tests/JobHot.Infrastructure.Tests.csproj" />
     <Project Path="tests/JobHot.Api.Tests/JobHot.Api.Tests.csproj" />
+    <Project Path="tests/JobHot.Api.IntegrationTests/JobHot.Api.IntegrationTests.csproj" />
   </Folder>
 </Solution>

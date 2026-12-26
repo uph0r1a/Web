@@ -1,8 +1,9 @@
 import type { ReactElement } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
-import { homePathFor, useSession } from '../lib/auth';
+import { useSession } from '../lib/auth';
+import { homePathFor, ROUTES, type RoutePath } from './manifest';
 
-const AUTH_PAGES = ['/login', '/register', '/forgot-password'];
+const AUTH_PAGES: string[] = (Object.keys(ROUTES) as RoutePath[]).filter((path) => ROUTES[path].access === 'guest');
 
 interface PublicRouteProps {
     children: ReactElement;
@@ -10,11 +11,11 @@ interface PublicRouteProps {
 }
 
 const PublicRoute = ({ children, landingMode = false }: PublicRouteProps) => {
-    const { token, role, rememberMe } = useSession();
+    const { isLoggedIn, role, rememberMe } = useSession();
     const { pathname, state } = useLocation();
 
     const isAuthPage = AUTH_PAGES.includes(pathname);
-    const shouldRedirect = (landingMode && token && rememberMe) || (isAuthPage && token);
+    const shouldRedirect = (landingMode && isLoggedIn && rememberMe) || (isAuthPage && isLoggedIn);
 
     if (!shouldRedirect) return children;
 

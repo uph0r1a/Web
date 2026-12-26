@@ -17,7 +17,7 @@ const Avatar = ({ name = '', src, size = 'md', className }: AvatarProps) => {
     const [failed, setFailed] = useState(false);
 
     return src && !failed ? (
-        <img src={src} alt="" onError={() => setFailed(true)} className={cx('shrink-0 rounded-full border border-line object-cover', SIZES[size], className)} />
+        <img src={src} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} className={cx('shrink-0 rounded-full border border-line object-cover', SIZES[size], className)} />
     ) : (
         <span aria-hidden="true" className={cx('flex shrink-0 items-center justify-center rounded-full border border-line bg-sunken font-bold text-ink', SIZES[size], className)}>
             {initials(name)}

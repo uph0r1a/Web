@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, jobsFrom } from '../lib/api';
 import { useSession } from '../lib/auth';
-import { useLoginPrompt, useToast } from '../providers/AppProviders';
-import type { Job } from '../types/api';
+import { useLoginPrompt } from '../providers/AppProviders';
+import { useToast } from '../components/ui/Toast';
+import { fetchAllSavedJobIds, setJobSaved } from '../lib/jobs';
 
 interface ToggleOptions {
     onUnsaved?: (jobId: number) => void;
@@ -28,8 +28,8 @@ const useSavedJobs = (): SavedJobs => {
         }
 
         let cancelled = false;
-        void api<{ jobs?: Job[] }>('get-saved-jobs', { auth: true }).then((result) => {
-            if (!cancelled && result.success) setSavedIds(new Set(jobsFrom(result.data).map((job) => Number(job.id))));
+        void fetchAllSavedJobIds().then((result) => {
+            if (!cancelled && result.ok) setSavedIds(new Set(result.ids));
         });
 
         return () => { cancelled = true; };
@@ -47,9 +47,9 @@ const useSavedJobs = (): SavedJobs => {
         });
 
         setTo(!wasSaved);
-        const result = await api(wasSaved ? 'unsave-job' : 'save-job', { method: 'POST', auth: true, body: { job_id: id } });
+        const result = await setJobSaved(id, !wasSaved);
 
-        if (!result.success) {
+        if (!result.ok) {
             setTo(wasSaved);
             toast(result.message || 'Không thể cập nhật việc làm đã lưu.', 'error');
             return;

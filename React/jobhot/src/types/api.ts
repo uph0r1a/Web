@@ -1,10 +1,10 @@
-// Hand-written DTOs for the current PHP API (TODO §8). Replace with generated types once the .NET OpenAPI spec exists.
+// Hand-written view types used by the screens; `lib/jobs.ts` and the pages convert the REST DTOs into them (TODO §8). Replace with generated types once the .NET OpenAPI spec exists.
 
 export type Role = 'user' | 'employer' | 'admin';
 /** Value sent when registering; the API stores it as `user` / `employer`. */
 export type RegisterRole = 'job_seeker' | 'employer';
-export type JobStatus = 'pending' | 'active' | 'closed';
-export type ApplicationStatus = 'new' | 'reviewing' | 'shortlisted' | 'rejected';
+export type JobStatus = 'pending' | 'active' | 'closed' | 'rejected';
+export type ApplicationStatus = 'new' | 'reviewing' | 'shortlisted' | 'interview' | 'hired' | 'rejected' | 'withdrawn';
 export type UserStatus = 'active' | 'suspended';
 
 // Vocabulary of the job form and the filters (TODO TS-07). The lists are the single source: the unions are derived from them, so a list and its type cannot drift.
@@ -19,12 +19,6 @@ const isOneOf = <T extends string>(list: readonly T[], value: unknown): value is
 export const isWorkType = (value: unknown): value is WorkType => isOneOf(WORK_TYPES, value);
 export const isLevel = (value: unknown): value is Level => isOneOf(LEVELS, value);
 
-export interface ApiEnvelope<T> {
-  success: boolean;
-  message?: string;
-  data?: T;
-}
-
 export interface RelatedJob {
   id: number | string;
   title: string;
@@ -34,6 +28,7 @@ export interface RelatedJob {
 }
 
 export interface Job {
+  featured?: boolean;
   id: number | string;
   title: string;
   company: string;
@@ -42,6 +37,11 @@ export interface Job {
   work_type?: string;
   level?: string;
   salary?: string;
+  /** The upper end of a VND salary, for sorting; absent when the posting gives no number. */
+  salary_value?: number;
+  /** The VND range as posted, for the salary filter; either end can be open. */
+  salary_min?: number;
+  salary_max?: number;
   deadline?: string | null;
   status?: JobStatus;
   created_at?: string;
@@ -52,6 +52,7 @@ export interface Job {
   responsibilities?: string;
   quantity?: number | string | null;
   gender?: string;
+    work_mode?: string | undefined;
   experience?: string;
   company_size?: string;
   company_field?: string;
@@ -67,21 +68,12 @@ export interface Category {
   count: number;
 }
 
-export interface LoginData {
-  token: string;
-  role: Role;
-  name?: string;
-  industry?: string;
-  company?: string;
-  avatar?: string;
-}
-
 export interface JobStatusFlags {
   applied: boolean;
   saved: boolean;
 }
 
-/** One row of `get-applied-jobs`. */
+/** One application on the Applications page. */
 export interface AppliedJob {
   id: number | string;
   job_id: number | string;
@@ -94,28 +86,3 @@ export interface AppliedJob {
   salary?: string;
 }
 
-export interface UserProfile {
-  full_name?: string;
-  email?: string;
-  phone?: string;
-  dob?: string;
-  gender?: string;
-  address?: string;
-  position?: string;
-  experience?: string;
-  industry?: string;
-  skills?: string;
-  bio?: string;
-  cv_name?: string;
-}
-
-export interface EmployerProfile {
-  company?: string;
-  email?: string;
-  phone?: string;
-  address?: string;
-  website?: string;
-  company_size?: string;
-  industry?: string;
-  bio?: string;
-}

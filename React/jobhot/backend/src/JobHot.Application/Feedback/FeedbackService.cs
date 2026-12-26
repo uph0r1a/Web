@@ -2,6 +2,8 @@ using System.Text;
 using JobHot.Application.Abstractions;
 using JobHot.Application.Common;
 
+using JobHot.Domain;
+
 namespace JobHot.Application.Feedback;
 
 /// <summary>The two anonymous "tell us something" forms: the contact form and the site rating.</summary>
@@ -64,4 +66,8 @@ public sealed class FeedbackService(IFeedbackRepository feedback)
     private static string? Truncate(string? ip) => string.IsNullOrEmpty(ip) ? null : ip.Length <= MaxIpLength ? ip : ip[..MaxIpLength];
 
     private static Error Invalid(string code, string message) => new(ErrorKind.Validation, code, message);
+
+    public const int FeaturedCount = 6;
+
+    public Task<IReadOnlyList<RatingRow>> FeaturedAsync(CancellationToken ct) => feedback.ListFeaturedRatingsAsync(FeaturedCount, ct);
 }

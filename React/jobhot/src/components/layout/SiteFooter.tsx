@@ -1,19 +1,24 @@
+import { lazy, Suspense } from 'react';
+import { openConsentPanel } from '../../lib/consent';
 import { Link } from 'react-router-dom';
 import Button from '../ui/Button';
+// Below the fold on every page, so it does not take any of the first download's budget (scripts/vitals.test.ts).
+const ThemeSwitch = lazy(() => import('./ThemeSwitch'));
 import { useSession } from '../../lib/auth';
+import { canOpen, type RoutePath } from '../../routes/manifest';
 
 export const EmployerCta = () => {
     const { role } = useSession();
-    const employerTarget = role === 'employer' ? '/employer' : '/register';
+    const employerTarget: RoutePath = role === 'employer' ? '/employer' : '/register';
 
     return (
-        <section className="bg-band px-4 py-16 text-on-band md:px-12" aria-labelledby="employer-cta">
+        <section className="bg-band px-page py-16 text-on-band" aria-labelledby="employer-cta">
             <div className="mx-auto flex max-w-[1104px] flex-col justify-between gap-8 md:flex-row md:items-center">
                 <div>
                     <h2 id="employer-cta" className="text-4xl">Bạn đang tuyển người?</h2>
                     <p className="mt-2 text-base text-on-band/85">Đăng tin, nhận hồ sơ và quản lý ứng viên ở một nơi.</p>
                 </div>
-                {role !== 'admin' && (
+                {canOpen(employerTarget, role) && (
                     <Button as={Link} to={employerTarget} size="lg" className="self-start md:self-auto">Đăng tin tuyển dụng</Button>
                 )}
             </div>
@@ -21,16 +26,28 @@ export const EmployerCta = () => {
     );
 };
 
-const linkClass = 'rounded-md py-1 text-on-band/85 underline-offset-4 hover:text-on-band hover:underline focus-ring';
+const linkClass = 'inline-flex min-h-11 items-center rounded-md text-on-band/85 lg:min-h-0 lg:py-1 underline-offset-4 hover:text-on-band hover:underline focus-ring';
+
+const LINKS: Array<{ to: RoutePath; label: string }> = [
+    { to: '/jobs', label: 'Việc làm' },
+    { to: '/about', label: 'Về JobHot' },
+    { to: '/contact', label: 'Liên hệ' },
+    { to: '/terms', label: 'Điều khoản' },
+    { to: '/privacy', label: 'Quyền riêng tư' },
+];
 
 const SiteFooter = () => (
-    <footer className="bg-band px-4 py-10 text-sm text-on-band/85 md:px-12">
+    <footer className="bg-band px-page py-10 text-sm text-on-band/85">
+        <Suspense>
+            <ThemeSwitch />
+        </Suspense>
         <div className="mx-auto flex max-w-[1104px] flex-col justify-between gap-4 md:flex-row">
             <span>© {new Date().getFullYear()} JobHot</span>
             <nav aria-label="Chân trang" className="flex flex-wrap gap-x-6 gap-y-1">
-                <Link to="/jobs" className={linkClass}>Việc làm</Link>
-                <Link to="/about" className={linkClass}>Về JobHot</Link>
-                <Link to="/contact" className={linkClass}>Liên hệ</Link>
+                {LINKS.map(({ to, label }) => (
+                    <Link key={to} to={to} className={linkClass}>{label}</Link>
+                ))}
+                <button type="button" onClick={openConsentPanel} className={linkClass}>Cài đặt riêng tư</button>
             </nav>
         </div>
     </footer>

@@ -11,8 +11,11 @@ coverage
 .env
 .env.*
 backend
-server
-docs
+docs/*
+!docs/design
+docs/design/*
+!docs/design/tokens.css
+!docs/design/cv.css
 backups
 deploy/.state
 deploy/*.env

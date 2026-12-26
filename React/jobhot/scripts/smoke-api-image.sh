@@ -14,6 +14,7 @@ NET="$RUN-net"
 DB="$RUN-db"
 API="$RUN-api"
 VOL="$RUN-keys"
+VOL_FILES="$RUN-files"
 BASE="http://127.0.0.1:${PORT}"
 failures=0
 check() { # check "<name>" <command...>
@@ -28,7 +29,7 @@ command -v openssl >/dev/null || { echo "openssl is not installed" >&2; exit 2; 
 cleanup() {
   docker rm -f "$API" "$DB" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
-  docker volume rm "$VOL" >/dev/null 2>&1 || true
+  docker volume rm "$VOL" "$VOL_FILES" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -52,6 +53,9 @@ check "no .env file or user secrets in the image" test "$(in_image 'find /app -n
 check "ICU is installed (the code normalises Vietnamese text)" bash -c "docker run --rm --entrypoint sh '$IMAGE' -c 'apk info -e icu-libs'"
 size_mb="$(inspect '{{.Size}}' | awk '{ printf "%d", $1 / 1048576 }')"
 echo ">> image size: ${size_mb} MB"
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then # DEP-20: the size of this build is recorded on the run page, next to the green check
+  printf '### API image\n\n| Image | Size | Layers |\n|---|---:|---:|\n| `%s` | %s MB | %s |\n' "$IMAGE" "$size_mb" "$(docker image inspect "$IMAGE" --format '{{len .RootFS.Layers}}')" >> "$GITHUB_STEP_SUMMARY"
+fi
 check "the image is small (under 250 MB)" test "$size_mb" -lt 250
 
 # ---- it refuses to start without configuration (nothing is baked in) ----
@@ -62,18 +66,21 @@ check "and says which settings are missing" bash -c "echo \"\$1\" | grep -q 'The
 # ---- it runs, is ready only with a database, and is unhealthy without one ----
 db_password="$(openssl rand -hex 16)"
 hash_key="$(openssl rand -base64 32)"
-docker network create "$NET" >/dev/null && docker volume create "$VOL" >/dev/null || { echo "FAIL  could not create the network and volume" >&2; exit 1; }
+docker network create "$NET" >/dev/null && docker volume create "$VOL" >/dev/null && docker volume create "$VOL_FILES" >/dev/null || { echo "FAIL  could not create the network and volume" >&2; exit 1; }
 docker run -d --name "$DB" --network "$NET" -e MARIADB_RANDOM_ROOT_PASSWORD=1 -e MARIADB_DATABASE=jobhot -e MARIADB_USER=jobhot_app -e "MARIADB_PASSWORD=$db_password" mariadb:10.11 >/dev/null \
   || { echo "FAIL  could not start MariaDB" >&2; exit 1; }
 for _ in $(seq 1 60); do docker exec "$DB" mariadb -ujobhot_app "-p$db_password" jobhot -e 'select 1' >/dev/null 2>&1 && break; sleep 1; done
 docker exec "$DB" mariadb -ujobhot_app "-p$db_password" jobhot -e 'select 1' >/dev/null 2>&1 || { echo "FAIL  MariaDB never became ready" >&2; docker logs "$DB" >&2; exit 1; }
 
+# Started the way deploy/docker-compose.yml starts it (DEP-12): read-only root filesystem with only /tmp writable, no capabilities, no new privileges.
 docker run -d --name "$API" --network "$NET" -p "127.0.0.1:${PORT}:8080" \
+  --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 256 -e DOTNET_EnableDiagnostics=0 \
   --health-interval=2s --health-timeout=3s --health-start-period=5s --health-retries=2 \
   -e ASPNETCORE_ENVIRONMENT=Production \
   -e "ConnectionStrings__JobHot=Server=$DB;Port=3306;Database=jobhot;User ID=jobhot_app;Password=$db_password" \
   -e "Security__HashKey=$hash_key" \
   -e DataProtection__KeysPath=/var/lib/jobhot/keys -v "$VOL:/var/lib/jobhot/keys" \
+  -e Storage__Path=/var/lib/jobhot/files -v "$VOL_FILES:/var/lib/jobhot/files" \
   -e Email__Smtp__Host=mail.smoketest.dev -e Email__Smtp__FromAddress=noreply@smoketest.dev -e Email__Smtp__SiteUrl=https://smoketest.dev \
   "$IMAGE" >/dev/null || { echo "FAIL  the API container does not start" >&2; exit 1; }
 
@@ -90,6 +97,9 @@ check "/health/live answers 200" test "$(status_of "$BASE/health/live")" = 200
 check "/health/ready answers 200 with the database up" test "$(status_of "$BASE/health/ready")" = 200
 check "Docker reports the container healthy" wait_for 60 bash -c "[ \"\$(docker inspect '$API' --format '{{.State.Health.Status}}')\" = healthy ]"
 check "the process runs as a non-root user" bash -c "[ \"\$(docker exec '$API' id -u)\" != 0 ]"
+check "the root filesystem is read-only (DEP-12)" bash -c "[ \"\$(docker inspect '$API' --format '{{.HostConfig.ReadonlyRootfs}}')\" = true ] && ! docker exec '$API' sh -c 'touch /app/.w' 2>/dev/null"
+check "/tmp is writable, so the API can work with a read-only root (DEP-12)" docker exec "$API" sh -c 'touch /tmp/.w && rm /tmp/.w'
+check "the process has no capabilities (DEP-12)" bash -c "docker exec '$API' sh -c 'grep ^CapEff /proc/1/status' | grep -q '0000000000000000'"
 check "the key ring volume is writable by that user" docker exec "$API" sh -c 'touch /var/lib/jobhot/keys/.w && rm /var/lib/jobhot/keys/.w'
 check "the Server header is not sent" bash -c "! curl -sI '$BASE/health/live' | grep -i '^server:'"
 check "neither secret appears in the container's log" bash -c "! docker logs '$API' 2>&1 | grep -F -e '$db_password' -e '$hash_key'"

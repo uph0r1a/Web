@@ -1,24 +1,28 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent, type ReactElement } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { LayoutDashboard, ClipboardList, Users, Building2 } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { LayoutDashboard, MessageSquare, ClipboardList, Users, Building2, CreditCard } from 'lucide-react';
 import DashboardShell, { type DashboardTab } from '../components/dashboard/DashboardShell';
 import OverviewTab from '../components/employer/OverviewTab';
 import JobsTab from '../components/employer/JobsTab';
 import CandidatesTab from '../components/employer/CandidatesTab';
+import BillingTab from '../components/employer/BillingTab';
 import Button from '../components/ui/Button';
 import { TextField, SelectField, TextArea } from '../components/ui/Field';
 import { Notice } from '../components/ui/States';
 import Skeleton from '../components/ui/Skeleton';
-import { useToast } from '../providers/AppProviders';
+import { useToast } from '../components/ui/Toast';
 import useDocumentTitle from '../hooks/useDocumentTitle';
 import { useRest } from '../hooks/useRest';
-import { api } from '../lib/api';
-import { clearSession, patchSession, useSession } from '../lib/auth';
+import { rest } from '../lib/api';
+import { companySchema } from '../lib/formSchemas';
+import { fieldErrors, type z } from '../lib/zod';
+import { patchSession, signOut, useSession } from '../lib/auth';
 import { cleanQuery, nfc } from '../lib/format';
-import type { EmployerProfile } from '../types/api';
-import type { EmployerSummary } from '../types/rest';
+import type { CompanyProfileDto } from '../types/rest';
+import * as schemas from '../lib/apiSchemas';
+import type { CompanyBody } from '../lib/api.generated';
 
-type TabId = 'overview' | 'jobs' | 'candidates' | 'company';
+type TabId = 'overview' | 'jobs' | 'candidates' | 'company' | 'billing';
 
 interface CompanyForm {
     name: string;
@@ -36,12 +40,15 @@ type FormControlEvent = ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLT
 const CATEGORIES = ['Công nghệ thông tin', 'Marketing / PR', 'Thiết kế', 'Kế toán / Kiểm toán', 'Kinh doanh / Bán hàng', 'Nhân sự', 'Dịch vụ khách hàng'];
 const COMPANY_SIZES = ['1-10 nhân viên', '10-50 nhân viên', '50-100 nhân viên', '100-500 nhân viên', 'Trên 500 nhân viên'];
 
-const TABS: DashboardTab<TabId>[] = [
+const TABS: DashboardTab<TabId | 'messages'>[] = [
     { id: 'overview', label: 'Tổng quan', icon: LayoutDashboard },
-    { id: 'jobs', label: 'Quản lý tin đăng', icon: ClipboardList },
-    { id: 'candidates', label: 'Quản lý ứng viên', icon: Users },
-    { id: 'company', label: 'Thông tin công ty', icon: Building2 },
+    { id: 'jobs', label: 'Quản lý tin đăng', shortLabel: 'Tin đăng', icon: ClipboardList },
+    { id: 'candidates', label: 'Quản lý ứng viên', shortLabel: 'Ứng viên', icon: Users },
+    { id: 'messages', label: 'Tin nhắn', icon: MessageSquare },
+    { id: 'company', label: 'Thông tin công ty', shortLabel: 'Công ty', icon: Building2 },
 ];
+
+if (import.meta.env.VITE_BILLING === 'true') TABS.push({ id: 'billing', label: 'Gói tuyển dụng', shortLabel: 'Gói', icon: CreditCard });
 
 const CompanyTab = ({ onCompanyNameChange }: { onCompanyNameChange: (name: string) => void }) => {
     const toast = useToast();
@@ -49,14 +56,15 @@ const CompanyTab = ({ onCompanyNameChange }: { onCompanyNameChange: (name: strin
     const [loadError, setLoadError] = useState('');
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
+    const [fieldError, setFieldError] = useState<ReturnType<typeof fieldErrors<z.input<typeof companySchema>>>>({});
 
     useEffect(() => {
         let cancelled = false;
-        void api<EmployerProfile>('get-employer-profile', { auth: true }).then((result) => {
+        void rest('/employer/company', { schema: schemas.companyProfile }).then((result) => {
             if (cancelled) return;
-            const u = result.data ?? {};
-            if (!result.success) setLoadError(result.message || 'Không thể tải thông tin công ty.');
-            setForm({ name: u.company ?? '', email: u.email ?? '', phone: u.phone ?? '', address: u.address ?? '', website: u.website ?? '', size: u.company_size ?? '', industry: u.industry ?? '', description: u.bio ?? '' });
+            const u: Partial<CompanyProfileDto> = result.data ?? {};
+            if (!result.ok) setLoadError(result.message || 'Không thể tải thông tin công ty.');
+            setForm({ name: u.company ?? '', email: u.email ?? '', phone: u.phone ?? '', address: u.address ?? '', website: u.website ?? '', size: u.companySize ?? '', industry: u.industry ?? '', description: u.bio ?? '' });
         });
         return () => { cancelled = true; };
     }, []);
@@ -67,11 +75,14 @@ const CompanyTab = ({ onCompanyNameChange }: { onCompanyNameChange: (name: strin
         event.preventDefault();
         if (!form) return;
         setError('');
+        const invalid = fieldErrors(companySchema, form);
+        setFieldError(invalid);
+        if (Object.keys(invalid).length > 0) return;
         setSaving(true);
-        const result = await api('update-employer-profile', { method: 'POST', auth: true, body: { company: cleanQuery(form.name), email: form.email, phone: form.phone, address: form.address, website: form.website, company_size: form.size, industry: form.industry, bio: nfc(form.description) } });
+        const result = await rest('/employer/company', { method: 'PUT', body: { company: cleanQuery(form.name), email: form.email, phone: form.phone, address: form.address, website: form.website, companySize: form.size, industry: form.industry, bio: nfc(form.description) } satisfies CompanyBody });
         setSaving(false);
 
-        if (!result.success) return setError(result.message || 'Có lỗi xảy ra. Vui lòng thử lại.');
+        if (!result.ok) return setError(result.message || 'Có lỗi xảy ra. Vui lòng thử lại.');
         patchSession({ company: cleanQuery(form.name) });
         onCompanyNameChange(cleanQuery(form.name));
         toast('Đã lưu thông tin công ty');
@@ -88,17 +99,17 @@ const CompanyTab = ({ onCompanyNameChange }: { onCompanyNameChange: (name: strin
 
             {(loadError || error) && <Notice className="mb-5">{loadError || error}</Notice>}
 
-            <form onSubmit={save} className="flex flex-col gap-5 rounded-card border border-line bg-surface p-5 sm:p-6">
+            <form onSubmit={save} noValidate className="flex flex-col gap-5 rounded-card border border-line bg-surface p-5 sm:p-6">
                 <div className="grid gap-5 sm:grid-cols-2">
-                    <TextField label="Tên công ty" required value={form.name} onChange={set('name')} />
-                    <TextField label="Website" value={form.website} onChange={set('website')} placeholder="https://" />
-                    <TextField label="Email liên hệ" type="email" value={form.email} onChange={set('email')} />
-                    <TextField label="Số điện thoại" value={form.phone} onChange={set('phone')} />
+                    <TextField label="Tên công ty" required value={form.name} onChange={set('name')} error={fieldError.name} />
+                    <TextField label="Website" value={form.website} onChange={set('website')} error={fieldError.website} placeholder="https://" />
+                    <TextField label="Email liên hệ" type="email" value={form.email} onChange={set('email')} error={fieldError.email} />
+                    <TextField label="Số điện thoại" value={form.phone} onChange={set('phone')} error={fieldError.phone} />
                     <SelectField label="Ngành nghề" value={form.industry} onChange={set('industry')}><option value="">Chọn ngành nghề</option>{[...new Set([form.industry, ...CATEGORIES])].filter(Boolean).map((item) => <option key={item}>{item}</option>)}</SelectField>
                     <SelectField label="Quy mô" value={form.size} onChange={set('size')}><option value="">Chọn quy mô</option>{[...new Set([form.size, ...COMPANY_SIZES])].filter(Boolean).map((item) => <option key={item}>{item}</option>)}</SelectField>
                 </div>
-                <TextField label="Địa chỉ" required value={form.address} onChange={set('address')} />
-                <TextArea label="Mô tả công ty" required rows={5} value={form.description} onChange={set('description')} placeholder="Về công ty, văn hóa, sứ mệnh…" />
+                <TextField label="Địa chỉ" required value={form.address} onChange={set('address')} error={fieldError.address} />
+                <TextArea label="Mô tả công ty" required rows={5} value={form.description} onChange={set('description')} error={fieldError.description} placeholder="Về công ty, văn hóa, sứ mệnh…" />
                 <div><Button type="submit" size="lg" loading={saving}>{saving ? 'Đang lưu' : 'Lưu thay đổi'}</Button></div>
             </form>
         </div>
@@ -109,16 +120,20 @@ const Employer = () => {
     useDocumentTitle('Nhà tuyển dụng');
     const navigate = useNavigate();
     const session = useSession();
-    const [tab, setTab] = useState<TabId>('overview');
+    // Stripe sends the buyer back to /employer?billing=return|cancel (StripeGateway.cs).
+    const [search] = useSearchParams();
+    const returned = search.get('billing');
+    const [tab, setTab] = useState<TabId>(import.meta.env.VITE_BILLING === 'true' && returned ? 'billing' : 'overview');
     const [company, setCompany] = useState(session.company || '');
     /** Bumped after every job / application change so lists and counters elsewhere on the screen refetch. */
     const [version, setVersion] = useState(0);
-    const summary = useRest<EmployerSummary>('/employer/summary', { v: version });
+    const summary = useRest('/employer/summary', schemas.employerSummary, { v: version });
 
     const changed = () => setVersion((value) => value + 1);
-    const logout = () => { clearSession(); void navigate('/login'); };
+    const logout = () => { signOut(); void navigate('/login'); };
 
     const panels: Record<TabId, ReactElement> = {
+        billing: <BillingTab returned={returned} />,
         overview: <OverviewTab summary={summary.data} summaryError={summary.error && !summary.data ? summary.error : ''} onRetrySummary={summary.reload} onJobs={() => setTab('jobs')} onCandidates={() => setTab('candidates')} version={version} />,
         jobs: <JobsTab onChanged={changed} version={version} />,
         candidates: <CandidatesTab onChanged={changed} version={version} />,
@@ -128,7 +143,7 @@ const Employer = () => {
     const chips = summary.data ? [`${summary.data.activeJobs} tin đang tuyển`, `${summary.data.totalApplicants} ứng viên`] : [];
 
     return (
-        <DashboardShell portal="Nhà tuyển dụng" tabs={TABS} activeTab={tab} onTab={setTab} userName={company || session.name || 'Công ty của bạn'} userSub={session.email || 'Nhà tuyển dụng'} avatar={session.avatar} onLogout={logout} chips={chips}>
+        <DashboardShell portal="Nhà tuyển dụng" tabs={TABS} activeTab={tab} onTab={(id) => id === 'messages' ? void navigate('/messages') : setTab(id)} userName={company || session.name || 'Công ty của bạn'} userSub={session.email || 'Nhà tuyển dụng'} avatar={session.avatar} onLogout={logout} chips={chips}>
             {panels[tab]}
         </DashboardShell>
     );

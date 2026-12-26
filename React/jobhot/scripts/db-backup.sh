@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Logical backup of the application database (DEP-09 `make backup`; the local first step of DEP-07, which still owns off-server, encrypted, scheduled copies).
+# Logical backup of the application database (DEP-09 `make backup`). The off-server, encrypted, scheduled bundle with the uploaded files is scripts/backup-offsite.sh (DEP-07), which calls this script.
 # Writes backups/<db>-<UTC stamp>.sql.gz (+ .sha256), mode 600 in a mode 700 directory, then checks the file before it counts: valid gzip, has tables, has the
 # trailer mariadb-dump writes only when it finished. Keeps the newest KEEP timestamp-named backups; tagged ones (pre-restore) are never pruned.
 # The file holds personal data and password hashes: copy it off the server and encrypt it (DEP-07), never commit or e-mail it. /backups/ is git-ignored.
@@ -46,5 +46,5 @@ if [[ -z "$TAG" ]]; then
   for ((i = 0; i < ${#old[@]} - KEEP; i++)); do rm -f "${old[i]}" "${old[i]}.sha256"; done
 fi
 
-echo ">> backup written: $file ($(du -h "$file" | cut -f1)); keep it off this server too and encrypt it (DEP-07)" >&2
+echo ">> backup written: $file ($(du -h "$file" | cut -f1)); copy it off this server and encrypt it: scripts/backup-offsite.sh does both (DEP-07)" >&2
 echo "$file"

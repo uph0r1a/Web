@@ -1,9 +1,10 @@
 import { Link, useLocation } from 'react-router-dom';
 import { Briefcase, Bookmark, FileText, UserRound, type LucideIcon } from 'lucide-react';
 import { cx } from '../../lib/format';
+import type { RoutePath } from '../../routes/manifest';
 
 interface NavItem {
-    to: string;
+    to: RoutePath;
     label: string;
     icon: LucideIcon;
     isActive: (path: string) => boolean;
@@ -13,7 +14,7 @@ const ITEMS: NavItem[] = [
     { to: '/jobs', label: 'Việc làm', icon: Briefcase, isActive: (path) => path === '/' || path.startsWith('/jobs') || path.startsWith('/companies') },
     { to: '/saved', label: 'Đã lưu', icon: Bookmark, isActive: (path) => path.startsWith('/saved') },
     { to: '/applications', label: 'Đơn của tôi', icon: FileText, isActive: (path) => path.startsWith('/applications') },
-    { to: '/account', label: 'Tài khoản', icon: UserRound, isActive: (path) => path.startsWith('/account') },
+    { to: '/overview', label: 'Tài khoản', icon: UserRound, isActive: (path) => path.startsWith('/overview') || path.startsWith('/account') },
 ];
 
 /** Floating glass bottom navigation for phones (direction.md §7 allows glass on this chrome). */

@@ -4,9 +4,7 @@ import SiteHeader from './SiteHeader';
 import SiteFooter from './SiteFooter';
 import MobileNav from './MobileNav';
 import { useSession } from '../../lib/auth';
-
-// Pages that bring their own sticky bottom bar (job detail) hide the floating tab bar.
-const HIDE_MOBILE_NAV = [/^\/jobs\/\d+/];
+import { hidesTabBar } from '../../routes/manifest';
 
 const PublicLayout = () => {
     const { pathname } = useLocation();
@@ -14,10 +12,10 @@ const PublicLayout = () => {
 
     useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
 
-    const showMobileNav = (!isLoggedIn || role === 'user') && !HIDE_MOBILE_NAV.some((pattern) => pattern.test(pathname));
+    const showMobileNav = (!isLoggedIn || role === 'user') && !hidesTabBar(pathname);
 
     return (
-        <div className="flex min-h-screen flex-col bg-cream">
+        <div className="flex min-h-dvh flex-col bg-cream">
             <SiteHeader />
             <main id="main" className={showMobileNav ? 'flex-1 pb-28 md:pb-0' : 'flex-1'}>
                 <Outlet />

@@ -1,3 +1,7 @@
+import Button from '../ui/Button';
+import { useToast } from '../ui/Toast';
+import { rest } from '../../lib/api';
+import SortSelect from './SortSelect';
 import { useState } from 'react';
 import { Star } from 'lucide-react';
 import { PageHead, Panel, FilterPills, BarRow } from '../dashboard/kit';
@@ -5,10 +9,9 @@ import Pagination from '../dashboard/Pagination';
 import { EmptyState, ErrorState } from '../ui/States';
 import Skeleton from '../ui/Skeleton';
 import { useRest } from '../../hooks/useRest';
-import type { Paged } from '../../lib/api';
 import { formatDateTime } from '../../lib/format';
-import type { Rating, RatingSummary } from '../../types/rest';
 import { ADMIN_PAGE_SIZE } from './constants';
+import * as schemas from '../../lib/apiSchemas';
 
 const Stars = ({ value }: { value: number }) => (
     <span className="inline-flex items-center gap-0.5" role="img" aria-label={`${value} trên 5 sao`}>
@@ -18,14 +21,30 @@ const Stars = ({ value }: { value: number }) => (
     </span>
 );
 
-/** Read-only view of the ratings visitors left for the site: summary, distribution and the individual comments. */
+/** The ratings visitors left for the site: summary, distribution, the comments, and which of them the landing page shows (FEAT-22). */
 const RatingsTab = () => {
     const [stars, setStars] = useState('all');
     const [page, setPage] = useState(1);
+    const [sort, setSort] = useState('-created');
+    const sortBy = (value: string) => {
+        setSort(value);
+        setPage(1);
+    };
 
-    const summary = useRest<RatingSummary>('/admin/ratings/summary');
-    const list = useRest<Paged<Rating>>('/admin/ratings', { rating: stars === 'all' ? undefined : stars, page, pageSize: ADMIN_PAGE_SIZE });
+    const summary = useRest('/admin/ratings/summary', schemas.ratingSummary);
+    const list = useRest('/admin/ratings', schemas.paged(schemas.rating), { rating: stars === 'all' ? undefined : stars, sort, page, pageSize: ADMIN_PAGE_SIZE });
     const ratings = list.data?.items ?? [];
+    const toast = useToast();
+    const [busy, setBusy] = useState<number | null>(null);
+
+    const publish = async (id: number, published: boolean) => {
+        setBusy(id);
+        const result = await rest(`/admin/ratings/${id}/publication`, { method: 'PUT', body: { published } });
+        setBusy(null);
+        if (!result.ok) return toast(result.message || 'Không lưu được.', 'error');
+        toast(published ? 'Đã đưa nhận xét lên trang chủ.' : 'Đã gỡ nhận xét khỏi trang chủ.');
+        list.reload();
+    };
     const max = Math.max(...(summary.data?.distribution ?? [0]), 1);
 
     return (
@@ -52,7 +71,7 @@ const RatingsTab = () => {
                 <Skeleton className="mb-6 h-40" />
             )}
 
-            <div className="mb-4">
+            <div className="mb-4 flex flex-wrap items-center gap-3">
                 <FilterPills
                     label="Lọc theo số sao"
                     value={stars}
@@ -61,6 +80,16 @@ const RatingsTab = () => {
                         setPage(1);
                     }}
                     options={[{ value: 'all', label: 'Tất cả' }, ...[5, 4, 3, 2, 1].map((n) => ({ value: String(n), label: `${n} sao` }))]}
+                />
+                <SortSelect
+                    value={sort}
+                    onChange={sortBy}
+                    options={[
+                        ['-created', 'Mới nhất'],
+                        ['created', 'Cũ nhất'],
+                        ['-rating', 'Nhiều sao nhất'],
+                        ['rating', 'Ít sao nhất'],
+                    ]}
                 />
             </div>
 
@@ -85,7 +114,18 @@ const RatingsTab = () => {
                                     {formatDateTime(rating.createdAt)}
                                 </time>
                             </div>
-                            <p className={rating.comment ? 'mt-3 whitespace-pre-wrap break-words text-[15px] leading-relaxed' : 'mt-3 text-sm text-muted'}>{rating.comment || 'Không có nhận xét.'}</p>
+                            <p className={rating.comment ? 'reading mt-3 whitespace-pre-wrap text-[15px]' : 'mt-3 text-sm text-muted'}>{rating.comment || 'Không có nhận xét.'}</p>
+                            {rating.comment?.trim() && rating.rating >= 4 && (
+                                <Button
+                                    variant={rating.published ? 'soft' : 'secondary'}
+                                    size="sm"
+                                    className="mt-3 h-11 lg:h-9"
+                                    loading={busy === rating.id}
+                                    onClick={() => void publish(rating.id, !rating.published)}
+                                >
+                                    {rating.published ? 'Gỡ khỏi trang chủ' : 'Đưa lên trang chủ'}
+                                </Button>
+                            )}
                         </li>
                     ))}
                 </ul>

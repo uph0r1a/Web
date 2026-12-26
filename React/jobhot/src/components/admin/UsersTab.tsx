@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Users, Lock, LockOpen } from 'lucide-react';
-import { PageHead, TableWrap, Th, Td, ConfirmDialog } from '../dashboard/kit';
+import { PageHead, TableWrap, Th, SortTh, Td, ConfirmDialog } from '../dashboard/kit';
 import Pagination from '../dashboard/Pagination';
 import Avatar from '../ui/Avatar';
 import Button from '../ui/Button';
@@ -9,14 +9,18 @@ import Dialog from '../ui/Dialog';
 import { TextField, SelectField, DenseInput, DenseSelect } from '../ui/Field';
 import { EmptyState, ErrorState, Notice } from '../ui/States';
 import Skeleton from '../ui/Skeleton';
-import { useToast } from '../../providers/AppProviders';
+import { useToast } from '../ui/Toast';
 import { useRest } from '../../hooks/useRest';
 import { useDebounced } from '../../hooks/useDebounced';
-import { rest, type Paged } from '../../lib/api';
+import { rest } from '../../lib/api';
+import { userEditSchema, type UserEdit } from '../../lib/formSchemas';
+import { fieldErrors } from '../../lib/zod';
 import { cleanQuery, formatDate } from '../../lib/format';
 import type { UserStatus } from '../../types/api';
 import type { AdminUserRow } from '../../types/rest';
 import { ADMIN_PAGE_SIZE, ROLE } from './constants';
+import * as schemas from '../../lib/apiSchemas';
+import type { AdminUserBody } from '../../lib/api.generated';
 
 interface EditForm {
     fullName: string;
@@ -31,12 +35,18 @@ const UsersTab = ({ onChanged }: { onChanged: () => void }) => {
     const [role, setRole] = useState('all');
     const [status, setStatus] = useState('all');
     const [page, setPage] = useState(1);
+    const [sort, setSort] = useState('-created');
     const term = useDebounced(cleanQuery(search));
+    const sortBy = (value: string) => {
+        setSort(value);
+        setPage(1);
+    };
 
-    const list = useRest<Paged<AdminUserRow>>('/admin/users', {
+    const list = useRest('/admin/users', schemas.paged(schemas.adminUser), {
         search: term || undefined,
         role: role === 'all' ? undefined : role,
         status: status === 'all' ? undefined : status,
+        sort,
         page,
         pageSize: ADMIN_PAGE_SIZE,
     });
@@ -44,6 +54,7 @@ const UsersTab = ({ onChanged }: { onChanged: () => void }) => {
     const [editing, setEditing] = useState<AdminUserRow | null>(null);
     const [form, setForm] = useState<EditForm | null>(null);
     const [formError, setFormError] = useState('');
+    const [fieldError, setFieldError] = useState<ReturnType<typeof fieldErrors<UserEdit>>>({});
     const [saving, setSaving] = useState(false);
     const [removing, setRemoving] = useState<AdminUserRow | null>(null);
     const [busyId, setBusyId] = useState<number | null>(null);
@@ -61,7 +72,7 @@ const UsersTab = ({ onChanged }: { onChanged: () => void }) => {
     const toggleLock = async (user: AdminUserRow) => {
         const next: UserStatus = user.status === 'active' ? 'suspended' : 'active';
         setBusyId(user.id);
-        const result = await rest(`/admin/users/${user.id}`, { method: 'PATCH', body: { status: next } });
+        const result = await rest(`/admin/users/${user.id}`, { method: 'PATCH', body: { status: next } satisfies AdminUserBody });
         setBusyId(null);
 
         if (!result.ok) return toast(result.message || 'Cập nhật thất bại', 'error');
@@ -73,18 +84,23 @@ const UsersTab = ({ onChanged }: { onChanged: () => void }) => {
         setEditing(user);
         setForm({ fullName: user.fullName, email: user.email, role: user.role, status: user.status });
         setFormError('');
+        setFieldError({});
     };
 
     const saveEdit = async () => {
         if (!editing || !form) return;
 
-        const body: Record<string, string> = {};
-        if (cleanQuery(form.fullName) !== editing.fullName) body['fullName'] = cleanQuery(form.fullName);
-        if (cleanQuery(form.email) !== editing.email) body['email'] = cleanQuery(form.email);
-        if (form.role !== editing.role) body['role'] = form.role;
-        if (form.status !== editing.status) body['status'] = form.status;
+        const body: Partial<Record<keyof AdminUserBody, string>> = {};
+        if (cleanQuery(form.fullName) !== editing.fullName) body.fullName = cleanQuery(form.fullName);
+        if (cleanQuery(form.email) !== editing.email) body.email = cleanQuery(form.email);
+        if (form.role !== editing.role) body.role = form.role;
+        if (form.status !== editing.status) body.status = form.status;
 
         if (Object.keys(body).length === 0) return setEditing(null);
+
+        const invalid = fieldErrors(userEditSchema, body as UserEdit);
+        setFieldError(invalid);
+        if (Object.keys(invalid).length > 0) return;
 
         setSaving(true);
         const result = await rest(`/admin/users/${editing.id}`, { method: 'PATCH', body });
@@ -168,9 +184,18 @@ const UsersTab = ({ onChanged }: { onChanged: () => void }) => {
                     <TableWrap>
                         <thead>
                             <tr>
-                                {['Người dùng', 'Email', 'Vai trò', 'Trạng thái', 'Ngày tạo', 'Hành động'].map((h) => (
-                                    <Th key={h}>{h}</Th>
-                                ))}
+                                <SortTh column="name" sort={sort} onSort={sortBy}>
+                                    Người dùng
+                                </SortTh>
+                                <SortTh column="email" sort={sort} onSort={sortBy}>
+                                    Email
+                                </SortTh>
+                                <Th>Vai trò</Th>
+                                <Th>Trạng thái</Th>
+                                <SortTh column="created" sort={sort} onSort={sortBy}>
+                                    Ngày tạo
+                                </SortTh>
+                                <Th>Hành động</Th>
                             </tr>
                         </thead>
                         <tbody>
@@ -195,14 +220,14 @@ const UsersTab = ({ onChanged }: { onChanged: () => void }) => {
                                         <Td className="tnum whitespace-nowrap text-muted">{formatDate(u.createdAt)}</Td>
                                         <Td>
                                             <div className="flex gap-2">
-                                                <Button variant="soft" size="sm" onClick={() => openEdit(u)}>
+                                                <Button variant="soft" size="sm" className="h-11 lg:h-9" onClick={() => openEdit(u)}>
                                                     Sửa
                                                 </Button>
-                                                <Button variant="outline" size="sm" disabled={busyId === u.id} onClick={() => void toggleLock(u)}>
+                                                <Button variant="secondary" size="sm" className="h-11 lg:h-9" disabled={busyId === u.id} onClick={() => void toggleLock(u)}>
                                                     {active ? <Lock className="size-4" aria-hidden="true" /> : <LockOpen className="size-4" aria-hidden="true" />}
                                                     {active ? 'Khóa' : 'Mở khóa'}
                                                 </Button>
-                                                <Button variant="dangerSoft" size="sm" disabled={busyId === u.id} onClick={() => setRemoving(u)}>
+                                                <Button variant="dangerSoft" size="sm" className="h-11 lg:h-9" disabled={busyId === u.id} onClick={() => setRemoving(u)}>
                                                     Xóa
                                                 </Button>
                                             </div>
@@ -221,8 +246,8 @@ const UsersTab = ({ onChanged }: { onChanged: () => void }) => {
                 <Dialog title="Chỉnh sửa người dùng" onClose={() => setEditing(null)}>
                     <div className="flex flex-col gap-4">
                         {formError && <Notice>{formError}</Notice>}
-                        <TextField label="Họ và tên" value={form.fullName} maxLength={100} onChange={(event) => setForm({ ...form, fullName: event.target.value })} />
-                        <TextField label="Email" type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} />
+                        <TextField label="Họ và tên" value={form.fullName} maxLength={100} error={fieldError.fullName} onChange={(event) => setForm({ ...form, fullName: event.target.value })} />
+                        <TextField label="Email" type="email" value={form.email} error={fieldError.email} onChange={(event) => setForm({ ...form, email: event.target.value })} />
                         <SelectField label="Vai trò" value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value as EditForm['role'] })}>
                             <option value="user">Người tìm việc</option>
                             <option value="employer">Nhà tuyển dụng</option>
@@ -232,7 +257,7 @@ const UsersTab = ({ onChanged }: { onChanged: () => void }) => {
                             <option value="suspended">Bị khóa</option>
                         </SelectField>
                         <div className="flex justify-end gap-3">
-                            <Button variant="outline" onClick={() => setEditing(null)}>
+                            <Button variant="secondary" onClick={() => setEditing(null)}>
                                 Hủy
                             </Button>
                             <Button loading={saving} onClick={() => void saveEdit()}>

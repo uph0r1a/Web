@@ -2,7 +2,8 @@
 # Builds the in-memory API harness, starts it (once per scenario that needs different settings), runs the end-to-end scripts against it and stops it again.
 # Needs only the .NET SDK, curl and python3 (no database, no NuGet packages).
 #
-#   e2e/e2e.py         the main instance: routing, authorisation, validation, legacy adapter, password reset, CORS + origin gate
+#   e2e/e2e.py         the main instance: routing, authorisation, validation, password reset, CORS + origin gate
+#   e2e/openapi_check.py  MIG-02: /openapi/v1.json (valid, refs resolve, roles, equals docs/api/v1.openapi.json; 404 with OpenApi__Enabled=false)
 #   e2e/e2e_proxy.py   NEW-133 / NEW-135 / NEW-136: forwarded headers (by address, by secret), Cors flags
 #   expect_refused     a bad ForwardedHeaders / Cors setting must stop the start-up with a message that says what is wrong
 #   section 4          DEP-05: a missing or placeholder required setting stops a non-Development start; *_FILE secrets; no value is ever printed
@@ -78,10 +79,13 @@ expect_config() {
 
 # ---- 1. main instance
 env ASPNETCORE_URLS="http://127.0.0.1:$PORT" ASPNETCORE_ENVIRONMENT=Development RateLimiting__AuthPermitsPerMinute=1000 Cors__AllowedOrigins__0=https://app.jobhot.test \
+  RateLimiting__OtpPermitsPerHour=100000 RateLimiting__RegisterPermitsPerHour=100000 RateLimiting__SearchPermitsPerMinute=100000 RateLimiting__GeneralPermitsPerMinute=100000 \
   dotnet "$DLL" >/tmp/jobhot-harness.log 2>&1 &
 PIDS+=($!)
 wait_ready "$PORT" main
 BASE="http://127.0.0.1:$PORT" python3 e2e/e2e.py
+start openapi_off $((PORT + 15)) OpenApi__Enabled=false
+BASE="http://127.0.0.1:$PORT" BASE_OFF="http://127.0.0.1:$((PORT + 15))" SNAPSHOT=../../docs/api/v1.openapi.json python3 e2e/openapi_check.py
 
 # ---- 2. scenario instances
 SECRET_ARGS=(ForwardedHeaders__Enabled=true "ForwardedHeaders__OriginSecret=$SECRET")
@@ -139,6 +143,9 @@ VALID=(Harness__EnforceStartupConfig=true
   Email__Smtp__Host=smtp.mailgun.org Email__Smtp__FromAddress=no-reply@jobhot.vn Email__Smtp__SiteUrl=https://jobhot.vn)
 
 expect_starts "every required value present (Production)" Production "${VALID[@]}"
+expect_starts "the staging stack's values (Staging, mail sink 'mailpit' on 1025 without TLS, dummy mail login; DEP-15)" Staging "${VALID[@]}" \
+  Email__Smtp__Host=mailpit Email__Smtp__Port=1025 Email__Smtp__EnableSsl=false Email__Smtp__User=staging-mail "Email__Smtp__Password=$DBPASS" \
+  Email__Smtp__FromAddress=no-reply@staging.jobhot.vn Email__Smtp__SiteUrl=https://staging.jobhot.vn
 expect_starts "Development runs on defaults, nothing required" Development Harness__EnforceStartupConfig=true
 expect_starts "a *_FILE variable that is not a configuration path (MARIADB_PASSWORD_FILE) is ignored" Production "${VALID[@]}" MARIADB_PASSWORD_FILE=/nonexistent
 expect_starts "strong password with punctuation, even < > \$ ( {" Production "${VALID[@]}" "ConnectionStrings__JobHot=Server=db;Database=jobhot;User ID=jobhot_app;Password='a<b>\$(c{{d'"
@@ -179,6 +186,26 @@ expect_config $((PORT + 14)) ConnectionStrings:JobHot $((${#DBPASS} + 54)) "Conn
 expect_refused "Both Security__HashKey and Security__HashKey_FILE are set" "${VALID[@]}" "Security__HashKey_FILE=$TMP/hashkey"
 expect_refused "Security__HashKey_FILE points to" "${VALID[@]}" Security__HashKey= "Security__HashKey_FILE=$TMP/does-not-exist"
 expect_refused "is not base64 text" "${VALID[@]}" Security__HashKey= "Security__HashKey_FILE=$TMP/placeholder"
+
+# ---- FEAT-20: billing with a fake Stripe (its own instance, so the main one keeps billing off)
+echo
+start billing $((PORT + 18)) Billing__WebhookSecret="whsec_$SECRET" RateLimiting__AuthPermitsPerMinute=100
+BASE="http://127.0.0.1:$((PORT + 18))" WEBHOOK_SECRET="whsec_$SECRET" python3 e2e/billing_e2e.py || FAILS=$((FAILS + 1))
+
+# ---- NEW-132: the golden contract suite (its own harness instance)
+echo
+PORT=$((PORT + 17)) bash ../../scripts/golden-contract.sh || FAILS=$((FAILS + 1))
+
+# ---- 5. TS-08: the front end's response schemas against a fresh instance (needs `npm ci` in the repository root)
+echo
+if [[ -x ../../node_modules/.bin/vitest ]]; then
+  start contract $((PORT + 16)) RateLimiting__AuthPermitsPerMinute=1000
+  (cd ../.. && JOBHOT_CONTRACT_URL="http://127.0.0.1:$((PORT + 16))" node_modules/.bin/vitest run scripts/schema-contract.test.ts) || FAILS=$((FAILS + 1))
+elif [[ -n "${CI:-}" ]]; then
+  echo "FAIL response schema contract not run: npm ci first"; FAILS=$((FAILS + 1))
+else
+  echo "skip response schema contract (npm ci not run)"
+fi
 
 if [[ $FAILS -ne 0 ]]; then echo "$FAILS start-up check(s) failed"; exit 1; fi
 echo "all start-up checks passed"

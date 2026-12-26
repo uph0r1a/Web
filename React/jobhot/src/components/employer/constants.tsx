@@ -13,7 +13,11 @@ export const CANDIDATE_STATUS: Record<ApplicationStatus, { label: string; tone: 
     new: { label: 'Mới', tone: 'info' },
     reviewing: { label: 'Đang xem xét', tone: 'warn' },
     shortlisted: { label: 'Tiềm năng', tone: 'success' },
+    interview: { label: 'Phỏng vấn', tone: 'info' },
+    hired: { label: 'Đã tuyển', tone: 'success' },
     rejected: { label: 'Từ chối', tone: 'danger' },
+    /** Set by the candidate only: shown and filterable, never offered as a status an employer can pick. */
+    withdrawn: { label: 'Đã rút đơn', tone: 'neutral' },
 };
 
 export const CandidateStatusChip = ({ status }: { status: ApplicationStatus }) => {
@@ -25,6 +29,7 @@ export const JOB_STATUS: Record<JobStatus, { label: string; tone: ChipTone }> = 
     pending: { label: 'Chờ duyệt', tone: 'warn' },
     active: { label: 'Đang tuyển', tone: 'success' },
     closed: { label: 'Đã đóng', tone: 'neutral' },
+    rejected: { label: 'Bị từ chối', tone: 'danger' },
 };
 
 export const JobStatusChip = ({ status }: { status: JobStatus }) => {

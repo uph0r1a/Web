@@ -4,12 +4,16 @@ import { AuthCard } from '../components/layout/AuthLayout';
 import Button from '../components/ui/Button';
 import { TextField, Checkbox } from '../components/ui/Field';
 import { PasswordField } from '../components/ui/PasswordField';
+import SocialSignIn from '../components/ui/SocialSignIn';
 import { Notice } from '../components/ui/States';
 import useDocumentTitle from '../hooks/useDocumentTitle';
-import { api } from '../lib/api';
+import { rest } from '../lib/api';
 import { homePathFor, saveSession } from '../lib/auth';
 import { cleanQuery } from '../lib/format';
-import type { LoginData } from '../types/api';
+import { loginSchema, type LoginValues } from '../lib/formSchemas';
+import { fieldErrors } from '../lib/zod';
+import * as schemas from '../lib/apiSchemas';
+import type { LoginRequest } from '../lib/api.generated';
 
 type LoginField = 'email' | 'password' | 'rememberMe';
 
@@ -17,7 +21,7 @@ const Login = () => {
     useDocumentTitle('Đăng nhập');
     const navigate = useNavigate();
     const location = useLocation();
-    const [form, setForm] = useState({ email: '', password: '', rememberMe: false });
+    const [form, setForm] = useState<LoginValues>({ email: '', password: '', rememberMe: false });
     const [errors, setErrors] = useState<Partial<Record<LoginField, string>>>({});
     const [serverError, setServerError] = useState('');
     const [loading, setLoading] = useState(false);
@@ -28,12 +32,13 @@ const Login = () => {
         setServerError('');
     };
 
+    // Inline validation: a field is judged when the person leaves it (never while still typing, never when untouched and empty), and the whole form on submit.
+    const blur = (key: 'email' | 'password') => () => {
+        if (form[key]) setErrors((current) => ({ ...current, [key]: fieldErrors(loginSchema, form)[key] ?? '' }));
+    };
+
     const validate = () => {
-        const next: Partial<Record<LoginField, string>> = {};
-        if (!cleanQuery(form.email)) next.email = 'Vui lòng nhập email.';
-        else if (!/\S+@\S+\.\S+/.test(form.email)) next.email = 'Email không hợp lệ.';
-        if (!form.password) next.password = 'Vui lòng nhập mật khẩu.';
-        else if (form.password.length < 6) next.password = 'Mật khẩu tối thiểu 6 ký tự.';
+        const next = fieldErrors(loginSchema, form);
         setErrors(next);
         return Object.keys(next).length === 0;
     };
@@ -45,16 +50,17 @@ const Login = () => {
 
         setLoading(true);
         const email = cleanQuery(form.email);
-        const result = await api<LoginData>('login', { method: 'POST', body: { email, password: form.password } });
+        const result = await rest('/auth/login', { schema: schemas.login, method: 'POST', auth: false, body: { email, password: form.password, rememberMe: form.rememberMe } satisfies LoginRequest });
         setLoading(false);
 
-        if (!result.success || !result.data?.token) {
+        if (!result.ok || !result.data?.user) {
             setServerError(result.message || 'Đăng nhập thất bại. Vui lòng thử lại.');
             return;
         }
 
-        const { token, role, name, industry, company, avatar } = result.data;
-        saveSession({ token, role, name, email, industry, company, avatar, rememberMe: form.rememberMe });
+        const { user } = result.data;
+        const { role, name } = user;
+        saveSession({ role, name, email, industry: user.industry ?? undefined, company: user.company ?? undefined, avatar: user.avatar ?? undefined, rememberMe: form.rememberMe });
 
         const from = location.state?.from;
         void navigate(role === 'user' && from && from !== '/login' ? from : homePathFor(role), { replace: true });
@@ -66,14 +72,15 @@ const Login = () => {
             subtitle="Chào mừng bạn quay trở lại."
             footer={<>Chưa có tài khoản? <Link to="/register" className="rounded-sm font-bold text-ember-deep underline-offset-4 hover:underline focus-ring">Đăng ký ngay</Link></>}
         >
+            <SocialSignIn />
             <form onSubmit={submit} noValidate className="flex flex-col gap-5">
                 {serverError && <Notice>{serverError}</Notice>}
 
-                <TextField label="Email" type="email" required value={form.email} onChange={set('email')} error={errors.email} autoComplete="email" placeholder="example@email.com" />
+                <TextField label="Email" name="username" type="email" required value={form.email} onChange={set('email')} onBlur={blur('email')} error={errors.email} autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="example@email.com" />
 
                 <div className="flex flex-col gap-1.5">
-                    <PasswordField label="Mật khẩu" required value={form.password} onChange={set('password')} error={errors.password} autoComplete="current-password" placeholder="Mật khẩu của bạn" />
-                    <Link to="/forgot-password" className="self-end rounded-sm text-sm font-semibold text-ember-deep underline-offset-4 hover:underline focus-ring">Quên mật khẩu?</Link>
+                    <PasswordField label="Mật khẩu" name="password" required value={form.password} onChange={set('password')} onBlur={blur('password')} error={errors.password} autoComplete="current-password" placeholder="Mật khẩu của bạn" />
+                    <Link to="/forgot-password" className="inline-flex min-h-11 items-center self-end rounded-sm text-sm font-semibold text-ember-deep underline-offset-4 hover:underline focus-ring">Quên mật khẩu?</Link>
                 </div>
 
                 <Checkbox label="Nhớ tài khoản" checked={form.rememberMe} onChange={set('rememberMe')} />

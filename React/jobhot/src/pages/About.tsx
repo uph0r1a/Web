@@ -27,8 +27,8 @@ const About = () => {
     const { isLoggedIn } = useSession();
 
     return (
-        <div className="mx-auto max-w-[1200px] px-4 pb-16 pt-8 md:px-12 md:pt-12">
-            <h1 className="max-w-3xl text-[40px] leading-[1.1] sm:text-5xl lg:text-[64px] lg:leading-[1.05]">
+        <div className="mx-auto max-w-page px-page pb-16 pt-8 md:pt-12">
+            <h1 className="max-w-3xl text-[40px] leading-[1.15] sm:text-5xl lg:text-[64px]">
                 Kết nối tài năng với <span className="text-ember-deep">cơ hội.</span>
             </h1>
             <p className="mt-5 max-w-2xl text-lg leading-relaxed text-muted">
@@ -71,7 +71,7 @@ const About = () => {
                     </div>
                     <div className="flex flex-wrap gap-3">
                         <Button as={Link} to="/register" size="lg">Đăng ký</Button>
-                        <Button as={Link} to="/contact" size="lg" variant="outline" className="border-on-band text-on-band hover:bg-on-band hover:text-band">Liên hệ</Button>
+                        <Button as={Link} to="/contact" size="lg" variant="secondary" className="border-on-band text-on-band hover:bg-on-band hover:text-band">Liên hệ</Button>
                     </div>
                 </section>
             )}

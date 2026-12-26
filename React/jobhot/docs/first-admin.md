@@ -1,17 +1,19 @@
 # First administrator and no test users in production (GO-06)
 
-Production starts with **no accounts at all**. The first administrator is created from the command line with a generated password. `server/jobhot.sql` is a development file: it holds 14 demo users (including `admin@jobhot.vn`) that all share one password hash (SEC-21, SEC-23), plus sample jobs, applications, ratings and talent rows. It is never loaded into production.
+Production starts with **no accounts at all**. The first administrator is created from the command line with a generated password. `backend/db/seed/jobhot.sql` is a development file: it holds 14 demo users (including `admin@jobhot.vn`) that all share one password hash (SEC-21, SEC-23), plus sample jobs, applications, ratings and talent rows. It is never loaded into production.
 
 Status: the files and unit tests are in the repo. **The C# part (`admin create`) has not been compiled or run**, because this environment has no .NET SDK, and nothing was run against MariaDB. Items marked `[verify]` need a real run (see the last section).
 
 ## 1. Build the production database from the schema only
 
+> On the Docker Compose stack you do **not** do this by hand: the one-shot `migrate` service builds the schema on an empty database and applies the patches on every deploy (`docs/deploy.md` section 6). The commands below are for a database outside that stack. Create the administrator as in `docs/deploy.md` section 6.2.
+
 ```bash
-node scripts/production-schema.mjs | mariadb -u<admin user> -p          # tables + the 16 reference categories, no demo rows
+node scripts/production-schema.ts | mariadb -u<admin user> -p          # tables + the 16 reference categories, no demo rows
 for patch in backend/db/*.sql; do mariadb -u<admin user> -p jobhot < "$patch"; done   # forward-only patches, in order
 ```
 
-`production-schema.mjs` drops every `INSERT` except the one for `categories` (reference data the admin can edit in the Categories tab; the list has some English duplicates, which is for the owner to tidy). Use a MariaDB account with schema rights for this step, then run the API with a separate account that only has what it needs (DEP-06).
+`production-schema.ts` drops every `INSERT` except the one for `categories` (reference data the admin can edit in the Categories tab; the list has some English duplicates, which is for the owner to tidy). Use a MariaDB account with schema rights for this step, then run the API with a separate account that only has what it needs (DEP-06).
 
 ## 2. Create the first administrator
 
@@ -43,13 +45,13 @@ MARIADB_ARGS="-h <db host> -u<read user> -p…" bash scripts/check-no-test-users
 
 It only reads. It fails if any seeded account exists (matched by e-mail **or** by the shared demo password hash, so a renamed demo account is still found) and fails if there is no active administrator. It is the evidence for GO-06: run it against the real production database and keep the output with the go-live notes.
 
-If a database was already created from `server/jobhot.sql` (a staging copy promoted to production, say), rebuild it from section 1 rather than deleting rows: the seeded jobs point at seeded employers, and removing the users orphans the jobs and loses the applications that belong to them.
+If a database was already created from `backend/db/seed/jobhot.sql` (a staging copy promoted to production, say), rebuild it from section 1 rather than deleting rows: the seeded jobs point at seeded employers, and removing the users orphans the jobs and loses the applications that belong to them.
 
 ## What is tested, and what is not
 
 | Part | State |
 |---|---|
-| `scripts/production-schema.mjs` (statement splitter, keep/drop rules, seeded-account finder, check query) | 10 Vitest cases against the real seed file, run by `npm test`; two deliberate breaks made them fail |
+| `scripts/production-schema.ts` (statement splitter, keep/drop rules, seeded-account finder, check query) | 10 Vitest cases against the real seed file, run by `npm test`; two deliberate breaks made them fail |
 | `scripts/check-no-test-users.sh` | `bash -n` only; never run against MariaDB `[verify]` |
 | `AdminBootstrapService` (e-mail checks, default name, existing account refused, race, generated password rules) | xUnit cases written (`AdminBootstrapServiceTests`); **not compiled or run** `[verify]` |
 | `admin create` wiring (`Cli/AdminCommand.cs`, `Program.cs`, argument parsing) | **not compiled or run**; the argument parser has no test yet `[verify]` |

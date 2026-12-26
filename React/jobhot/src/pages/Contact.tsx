@@ -3,10 +3,13 @@ import { Mail, MapPin, Phone, Clock3, Star, CheckCircle2, type LucideIcon } from
 import Button from '../components/ui/Button';
 import { TextField, TextArea } from '../components/ui/Field';
 import { Notice } from '../components/ui/States';
-import { useToast } from '../providers/AppProviders';
+import { useToast } from '../components/ui/Toast';
 import useDocumentTitle from '../hooks/useDocumentTitle';
-import { api } from '../lib/api';
+import { rest } from '../lib/api';
+import { contactSchema, type ContactValues } from '../lib/formSchemas';
+import { fieldErrors } from '../lib/zod';
 import { cleanQuery, cx, nfc } from '../lib/format';
+import type { ContactBody, RatingBody } from '../lib/api.generated';
 
 const MAPS_EMBED = 'https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3723.924408763377!2d105.8164289759182!3d21.035710387538565!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x3135ab0d6e603741%3A0x208a848932ac2109!2sAptech%20Computer%20Education!5e0!3m2!1sen!2s!4v1779798969515!5m2!1sen!2s';
 type FormField = 'name' | 'email' | 'message';
@@ -23,7 +26,7 @@ const InfoRow = ({ icon: Icon, label, children }: { icon: LucideIcon; label: str
     </div>
 );
 
-const linkClass = 'rounded-sm font-semibold text-ember-deep underline-offset-4 hover:underline focus-ring';
+const linkClass = 'inline-flex min-h-11 items-center rounded-sm font-semibold text-ember-deep underline-offset-4 hover:underline focus-ring';
 
 const StarRating = ({ value, onChange }: { value: number; onChange: (value: number) => void }) => (
     <div role="radiogroup" aria-label="Đánh giá website" className="flex gap-1">
@@ -38,23 +41,20 @@ const StarRating = ({ value, onChange }: { value: number; onChange: (value: numb
 const Contact = () => {
     useDocumentTitle('Liên hệ');
     const toast = useToast();
-    const [form, setForm] = useState({ name: '', email: '', message: '' });
+    const [form, setForm] = useState<ContactValues>({ name: '', email: '', message: '' });
     const [errors, setErrors] = useState<Partial<Record<FormField, string>>>({});
     const [sending, setSending] = useState(false);
     const [sent, setSent] = useState(false);
     const [sendError, setSendError] = useState('');
     const [rating, setRating] = useState(0);
+    const [comment, setComment] = useState('');
     const [ratingSent, setRatingSent] = useState(false);
     const [ratingSending, setRatingSending] = useState(false);
 
     const set = (key: FormField) => (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => { setForm((current) => ({ ...current, [key]: event.target.value })); setErrors((current) => ({ ...current, [key]: '' })); };
 
     const validate = () => {
-        const next: Partial<Record<FormField, string>> = {};
-        if (!cleanQuery(form.name)) next.name = 'Vui lòng nhập họ và tên.';
-        if (!cleanQuery(form.email)) next.email = 'Vui lòng nhập email.';
-        else if (!/\S+@\S+\.\S+/.test(form.email)) next.email = 'Email không hợp lệ.';
-        if (!cleanQuery(form.message)) next.message = 'Vui lòng nhập nội dung.';
+        const next = fieldErrors(contactSchema, form);
         setErrors(next);
         return Object.keys(next).length === 0;
     };
@@ -65,22 +65,22 @@ const Contact = () => {
         if (!validate()) return;
 
         setSending(true);
-        const result = await api('contact', { method: 'POST', body: { name: cleanQuery(form.name), email: cleanQuery(form.email), message: nfc(form.message).trim() } });
+        const result = await rest('/contact', { method: 'POST', auth: false, body: { name: cleanQuery(form.name), email: cleanQuery(form.email), message: nfc(form.message).trim() } satisfies ContactBody });
         setSending(false);
 
-        result.success ? setSent(true) : setSendError(result.message || 'Không gửi được phản hồi. Vui lòng thử lại.');
+        result.ok ? setSent(true) : setSendError(result.message || 'Không gửi được phản hồi. Vui lòng thử lại.');
     };
 
     const sendRating = async () => {
         if (!rating) return;
         setRatingSending(true);
-        const result = await api('submit-rating', { method: 'POST', body: { rating } });
+        const result = await rest('/ratings', { method: 'POST', auth: false, body: { rating, ...(comment.trim() ? { comment: nfc(comment).trim() } : {}) } satisfies RatingBody });
         setRatingSending(false);
-        result.success ? setRatingSent(true) : toast(result.message || 'Không gửi được đánh giá.', 'error');
+        result.ok ? setRatingSent(true) : toast(result.message || 'Không gửi được đánh giá.', 'error');
     };
 
     return (
-        <div className="mx-auto max-w-[1200px] px-4 pb-16 pt-8 md:px-12 md:pt-12">
+        <div className="mx-auto max-w-page px-page pb-16 pt-8 md:pt-12">
             <h1 className="text-4xl md:text-5xl">Liên hệ với chúng tôi</h1>
             <p className="mt-3 max-w-xl text-base leading-relaxed text-muted">Có câu hỏi hoặc góp ý? Gửi cho chúng tôi, chúng tôi sẽ phản hồi trong vòng 24 giờ làm việc.</p>
 
@@ -109,6 +109,21 @@ const Contact = () => {
                             <>
                                 <StarRating value={rating} onChange={setRating} />
                                 <p className="mt-1 h-5 text-sm font-semibold" aria-live="polite">{RATING_LABELS[rating]}</p>
+                                <label htmlFor="rating-comment" className="mt-3 block text-sm font-bold">
+                                    Nhận xét <span className="font-normal text-muted">(không bắt buộc)</span>
+                                </label>
+                                <p id="rating-comment-note" className="mb-1.5 text-xs text-muted">
+                                    Nhận xét có thể được JobHot đăng công khai, không kèm tên của bạn. Đừng ghi thông tin cá nhân.
+                                </p>
+                                <textarea
+                                    id="rating-comment"
+                                    aria-describedby="rating-comment-note"
+                                    value={comment}
+                                    onChange={(event) => setComment(event.target.value)}
+                                    maxLength={1000}
+                                    rows={3}
+                                    className="w-full rounded-control border border-line-strong bg-surface px-4 py-3 text-base focus-ring"
+                                />
                                 <Button className="mt-3" disabled={!rating} loading={ratingSending} onClick={sendRating}>Gửi đánh giá</Button>
                             </>
                         )}
@@ -121,7 +136,7 @@ const Contact = () => {
                     {sent ? (
                         <div className="py-8">
                             <Notice tone="success" icon={CheckCircle2}>Đã gửi thành công. Chúng tôi sẽ liên hệ lại sớm nhất.</Notice>
-                            <Button variant="outline" className="mt-5" onClick={() => { setSent(false); setForm({ name: '', email: '', message: '' }); }}>Gửi phản hồi khác</Button>
+                            <Button variant="secondary" className="mt-5" onClick={() => { setSent(false); setForm({ name: '', email: '', message: '' }); }}>Gửi phản hồi khác</Button>
                         </div>
                     ) : (
                         <form onSubmit={send} noValidate className="mt-5 flex flex-col gap-5">

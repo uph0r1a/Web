@@ -20,6 +20,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import rest_stub
+
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 PORT = 18095
@@ -43,10 +45,9 @@ class Site(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
-        if path == "/server/index.php":
-            action = self.path.split("action=")[1].split("&")[0] if "action=" in self.path else ""
-            data = {"get-jobs": {"jobs": JOBS}, "get-job": JOBS[0], "get-categories": {"categories": [{"label": "Công nghệ thông tin", "icon": "code", "count": 40}]}}.get(action, {})
-            return self._send(200, "application/json", json.dumps({"success": True, "data": data}).encode())
+        if path.startswith("/api/v1/"):
+            body = rest_stub.reply(path, JOBS, [{"label": "Công nghệ thông tin", "icon": "code", "count": 40}])
+            return self._send(200 if body is not None else 204, "application/json", b"" if body is None else json.dumps(body).encode())
         target = (DIST / path.lstrip("/")).resolve()
         if path != "/" and target.is_file() and DIST in target.parents:
             kind = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".json": "application/json"}.get(target.suffix, "application/octet-stream")
@@ -105,6 +106,7 @@ GLASS_JS = """() => [...document.querySelectorAll('.glass')].filter(el => el.get
 
 def open_context(browser, devices, route_css=None, reduced_transparency=False):
     context = browser.new_context(**devices["Pixel 5"], locale="vi-VN")
+    context.add_init_script("localStorage.setItem('jobhot.consent', JSON.stringify({v: 1, diagnostics: false, at: '2026-01-01T00:00:00.000Z'}));")  # UI-14
     if route_css:
         def rewrite(route):
             response = route.fetch()

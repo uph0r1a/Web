@@ -6,16 +6,27 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace JobHot.Infrastructure.Persistence;
 
 /// <summary>
-/// Maps the existing (legacy) MariaDB schema as it is today. Schema redesign + migrations are TODO §9 step 3 and need
-/// <c>dotnet ef</c> on a developer machine; until then the database is still owned by <c>server/jobhot.sql</c>.
+/// Maps the MariaDB schema: the legacy tables from <c>backend/db/seed/jobhot.sql</c> plus the forward-only patches in <c>backend/db/*.sql</c>
+/// (MIG-03: <c>004_schema_redesign.sql</c>). <c>backend/tests/schema_check.py</c> checks every property below against the real columns.
+/// EF migrations replace the patches once <c>dotnet ef</c> can run (ADR 0008).
 /// </summary>
 internal sealed class JobHotDbContext(DbContextOptions<JobHotDbContext> options) : DbContext(options)
 {
     public DbSet<UserEntity> Users => Set<UserEntity>();
+    public DbSet<EmployerEntity> Employers => Set<EmployerEntity>();
+    public DbSet<StoredFileEntity> StoredFiles => Set<StoredFileEntity>();
     public DbSet<CategoryEntity> Categories => Set<CategoryEntity>();
     public DbSet<JobEntity> Jobs => Set<JobEntity>();
     public DbSet<ApplicationEntity> Applications => Set<ApplicationEntity>();
+    public DbSet<MessageEntity> Messages => Set<MessageEntity>();
+    public DbSet<BillingOrderEntity> BillingOrders => Set<BillingOrderEntity>();
+    public DbSet<BillingFeatureEntity> BillingFeatures => Set<BillingFeatureEntity>();
+    public DbSet<SessionEntity> Sessions => Set<SessionEntity>();
+    public DbSet<EmailChangeEntity> EmailChanges => Set<EmailChangeEntity>();
     public DbSet<SavedJobEntity> SavedJobs => Set<SavedJobEntity>();
+    public DbSet<SavedSearchEntity> SavedSearches => Set<SavedSearchEntity>();
+    public DbSet<SavedSearchJobEntity> SavedSearchJobs => Set<SavedSearchJobEntity>();
+    public DbSet<CompanyFollowEntity> CompanyFollows => Set<CompanyFollowEntity>();
     public DbSet<ContactMessageEntity> ContactMessages => Set<ContactMessageEntity>();
     public DbSet<SiteRatingEntity> SiteRatings => Set<SiteRatingEntity>();
     public DbSet<PasswordResetEntity> PasswordResets => Set<PasswordResetEntity>();
@@ -30,14 +41,34 @@ internal sealed class JobHotDbContext(DbContextOptions<JobHotDbContext> options)
             e.Property(x => x.PasswordHash).HasColumnName("password");
             e.Property(x => x.Role).HasConversion(new ValueConverter<UserRole, string>(v => v.ToDb(), v => DbEnum.ParseUserRole(v)));
             e.Property(x => x.Status).HasConversion(new ValueConverter<UserStatus, string>(v => v.ToDb(), v => DbEnum.ParseUserStatus(v)));
-            e.Property(x => x.CreatedAt).HasDefaultValueSql("current_timestamp()");
+            e.Property(x => x.CreatedAt).HasDefaultValueSql("utc_timestamp()");
+            e.HasOne(x => x.Employer).WithOne(x => x.User).HasForeignKey<EmployerEntity>(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.CvFile).WithMany().HasForeignKey(x => x.CvFileId).OnDelete(DeleteBehavior.SetNull);
+            e.HasOne(x => x.AvatarFile).WithMany().HasForeignKey(x => x.AvatarFileId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        // Created by backend/db/004_schema_redesign.sql. Metadata only; the bytes are behind IFileStorage.
+        modelBuilder.Entity<StoredFileEntity>(e =>
+        {
+            e.ToTable("stored_files");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.StorageKey).IsUnique().HasDatabaseName("uq_stored_files_key");
+            e.Property(x => x.CreatedAt).HasDefaultValueSql("utc_timestamp()");
+        });
+
+        // Created by backend/db/004_schema_redesign.sql. Both times are UTC and written by the application.
+        modelBuilder.Entity<EmployerEntity>(e =>
+        {
+            e.ToTable("employers");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.UserId).IsUnique().HasDatabaseName("uq_employers_user");
         });
 
         modelBuilder.Entity<CategoryEntity>(e =>
         {
             e.ToTable("categories");
             e.HasKey(x => x.Id);
-            e.Property(x => x.CreatedAt).HasDefaultValueSql("current_timestamp()");
+            e.Property(x => x.CreatedAt).HasDefaultValueSql("utc_timestamp()");
             e.HasMany(x => x.Jobs).WithOne(x => x.Category).HasForeignKey(x => x.CategoryId).OnDelete(DeleteBehavior.SetNull);
         });
 
@@ -46,7 +77,28 @@ internal sealed class JobHotDbContext(DbContextOptions<JobHotDbContext> options)
             e.ToTable("jobs");
             e.HasKey(x => x.Id);
             e.Property(x => x.Status).HasConversion(new ValueConverter<JobStatus, string>(v => v.ToDb(), v => DbEnum.ParseJobStatus(v)));
-            e.Property(x => x.CreatedAt).HasDefaultValueSql("current_timestamp()");
+            e.HasOne(x => x.Employer).WithMany().HasForeignKey(x => x.CompanyId).OnDelete(DeleteBehavior.SetNull);
+            e.Property(x => x.CreatedAt).HasDefaultValueSql("utc_timestamp()");
+        });
+
+        modelBuilder.Entity<MessageEntity>(e =>
+        {
+            e.ToTable("application_messages");
+            e.HasKey(x => x.Id);
+        });
+
+        modelBuilder.Entity<BillingOrderEntity>(e =>
+        {
+            e.ToTable("billing_orders");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasMaxLength(36).IsFixedLength();
+        });
+
+        modelBuilder.Entity<BillingFeatureEntity>(e =>
+        {
+            e.ToTable("billing_features");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.OrderId).HasMaxLength(36).IsFixedLength();
         });
 
         modelBuilder.Entity<ApplicationEntity>(e =>
@@ -54,17 +106,51 @@ internal sealed class JobHotDbContext(DbContextOptions<JobHotDbContext> options)
             e.ToTable("applications");
             e.HasKey(x => x.Id);
             e.Property(x => x.Status).HasConversion(new ValueConverter<ApplicationStatus, string>(v => v.ToDb(), v => DbEnum.ParseApplicationStatus(v)));
-            e.Property(x => x.AppliedAt).HasDefaultValueSql("current_timestamp()");
+            e.Property(x => x.AppliedAt).HasDefaultValueSql("utc_timestamp()");
             e.HasOne(x => x.Job).WithMany().HasForeignKey(x => x.JobId).OnDelete(DeleteBehavior.Cascade);
             e.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.CvFile).WithMany().HasForeignKey(x => x.CvFileId).OnDelete(DeleteBehavior.SetNull);
             e.HasIndex(x => new { x.JobId, x.UserId }).IsUnique().HasDatabaseName("uq_application");
+        });
+
+        modelBuilder.Entity<CompanyFollowEntity>(e =>
+        {
+            e.ToTable("company_follows");
+            e.HasKey(x => new { x.UserId, x.EmployerId });
+        });
+
+        modelBuilder.Entity<SavedSearchEntity>(e =>
+        {
+            e.ToTable("saved_searches");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Label).HasMaxLength(200);
+            e.Property(x => x.Query).HasMaxLength(500);
+            e.HasIndex(x => new { x.UserId, x.Query }).IsUnique().HasDatabaseName("uq_saved_search");
+        });
+
+        modelBuilder.Entity<SavedSearchJobEntity>(e =>
+        {
+            e.ToTable("saved_search_jobs");
+            e.HasKey(x => new { x.SearchId, x.JobId });
+        });
+
+        // backend/db/004 + 013 (FEAT-06).
+        modelBuilder.Entity<SessionEntity>(e =>
+        {
+            e.ToTable("refresh_tokens");
+            e.HasKey(x => x.Id);
+        });
+        modelBuilder.Entity<EmailChangeEntity>(e =>
+        {
+            e.ToTable("email_verifications");
+            e.HasKey(x => x.Id);
         });
 
         modelBuilder.Entity<SavedJobEntity>(e =>
         {
             e.ToTable("saved_jobs");
             e.HasKey(x => x.Id);
-            e.Property(x => x.SavedAt).HasDefaultValueSql("current_timestamp()");
+            e.Property(x => x.SavedAt).HasDefaultValueSql("utc_timestamp()");
             e.HasOne(x => x.Job).WithMany().HasForeignKey(x => x.JobId).OnDelete(DeleteBehavior.Cascade);
             e.HasIndex(x => new { x.JobId, x.UserId }).IsUnique().HasDatabaseName("uq_saved");
         });
@@ -73,14 +159,14 @@ internal sealed class JobHotDbContext(DbContextOptions<JobHotDbContext> options)
         {
             e.ToTable("contact_messages");
             e.HasKey(x => x.Id);
-            e.Property(x => x.CreatedAt).HasDefaultValueSql("current_timestamp()");
+            e.Property(x => x.CreatedAt).HasDefaultValueSql("utc_timestamp()");
         });
 
         modelBuilder.Entity<SiteRatingEntity>(e =>
         {
             e.ToTable("site_ratings");
             e.HasKey(x => x.Id);
-            e.Property(x => x.CreatedAt).HasDefaultValueSql("current_timestamp()");
+            e.Property(x => x.CreatedAt).HasDefaultValueSql("utc_timestamp()");
         });
 
         // Created by backend/db/002_password_resets.sql. Times are UTC and are always supplied by the application.

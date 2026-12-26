@@ -1,4 +1,5 @@
 using JobHot.Application.Abstractions;
+using JobHot.Application.Jobs;
 using JobHot.Domain;
 using Microsoft.EntityFrameworkCore;
 
@@ -9,27 +10,48 @@ internal sealed class EfAdminRepository(JobHotDbContext db) : IAdminRepository
     // ---- overview -------------------------------------------------------------------------------------------------
     public async Task<AdminStats> GetStatsAsync(CancellationToken ct)
     {
-        var totalJobs = await db.Jobs.CountAsync(ct);
-        var activeJobs = await db.Jobs.CountAsync(j => j.Status == JobStatus.Active, ct);
-        var pendingJobs = await db.Jobs.CountAsync(j => j.Status == JobStatus.Pending, ct);
-        var totalUsers = await db.Users.CountAsync(u => u.Role != UserRole.Admin, ct);
-        var employers = await db.Users.CountAsync(u => u.Role == UserRole.Employer, ct);
-        var seekers = await db.Users.CountAsync(u => u.Role == UserRole.User, ct);
+        var totalJobs = await db.Jobs.CountAsync(j => j.DeletedAt == null, ct);
+        var activeJobs = await db.Jobs.CountAsync(j => j.Status == JobStatus.Active && j.DeletedAt == null, ct);
+        var pendingJobs = await db.Jobs.CountAsync(j => j.Status == JobStatus.Pending && j.DeletedAt == null, ct);
+        var totalUsers = await db.Users.CountAsync(u => u.Role != UserRole.Admin && u.DeletedAt == null, ct);
+        var employers = await db.Users.CountAsync(u => u.Role == UserRole.Employer && u.DeletedAt == null, ct);
+        var seekers = await db.Users.CountAsync(u => u.Role == UserRole.User && u.DeletedAt == null, ct);
         var categories = await db.Categories.CountAsync(ct);
         var applications = await db.Applications.CountAsync(ct);
 
-        var perCategory = await db.Categories.AsNoTracking()
-            .Select(c => new CategoryStat(c.Name, c.Icon, c.Jobs.Count()))
+        // Order on an anonymous projection: EF Core 9 cannot translate OrderBy over a member of a constructed record that holds a subquery (it answered 500).
+        var perCategoryRows = await db.Categories.AsNoTracking()
+            .Select(c => new { c.Name, c.Icon, JobCount = c.Jobs.Count(j => j.DeletedAt == null) })
             .OrderByDescending(c => c.JobCount).ThenBy(c => c.Name)
             .ToListAsync(ct);
+        var perCategory = perCategoryRows.Select(c => new CategoryStat(c.Name, c.Icon, c.JobCount)).ToList();
 
         return new AdminStats(totalJobs, activeJobs, pendingJobs, totalUsers, employers, seekers, categories, applications, perCategory);
+    }
+
+    public async Task<IReadOnlyList<MonthlyCount>> GetMonthlyCountsAsync(DateTime sinceUtc, CancellationToken ct)
+    {
+        async Task<IEnumerable<MonthlyCount>> Count(ActivityKind kind, IQueryable<DateTime?> times)
+        {
+            var rows = await times.Where(t => t >= sinceUtc)
+                .Select(t => t!.Value.AddHours(7))
+                .GroupBy(t => new { t.Year, t.Month })
+                .Select(g => new { g.Key.Year, g.Key.Month, Count = g.Count() })
+                .ToListAsync(ct);
+            return rows.Select(r => new MonthlyCount(kind, r.Year, r.Month, r.Count));
+        }
+
+        // One after the other: a DbContext does not run queries in parallel. Soft-deleted rows still happened, so they count.
+        var users = await Count(ActivityKind.Users, db.Users.Where(u => u.Role != UserRole.Admin).Select(u => (DateTime?)u.CreatedAt));
+        var jobs = await Count(ActivityKind.Jobs, db.Jobs.Select(j => (DateTime?)j.CreatedAt));
+        var applications = await Count(ActivityKind.Applications, db.Applications.Select(a => a.AppliedAt));
+        return [.. users, .. jobs, .. applications];
     }
 
     // ---- users ----------------------------------------------------------------------------------------------------
     public async Task<PagedResult<AdminUserRow>> ListUsersAsync(AdminUserQuery query, CancellationToken ct)
     {
-        var users = db.Users.AsNoTracking().Where(u => u.Role != UserRole.Admin);
+        var users = db.Users.AsNoTracking().Where(u => u.Role != UserRole.Admin && u.DeletedAt == null);
 
         if (query.Role is { } role) users = users.Where(u => u.Role == role);
         if (query.Status is { } status) users = users.Where(u => u.Status == status);
@@ -40,8 +62,15 @@ internal sealed class EfAdminRepository(JobHotDbContext db) : IAdminRepository
             users = users.Where(u => EF.Functions.Like(u.FullName, pattern, EfHelpers.LikeEscapeCharacter) || EF.Functions.Like(u.Email, pattern, EfHelpers.LikeEscapeCharacter));
         }
 
-        var ordered = users.OrderByDescending(u => u.CreatedAt).ThenByDescending(u => u.Id);
-        var rows = ordered.Select(u => new AdminUserRow(u.Id, u.FullName, u.Email, u.Role, u.Status, u.Company, u.Position, u.CreatedAt));
+        var desc = query.Sort?.Descending ?? true;
+        var ordered = query.Sort?.Key switch
+        {
+            "name" => desc ? users.OrderByDescending(u => u.FullName) : users.OrderBy(u => u.FullName),
+            "email" => desc ? users.OrderByDescending(u => u.Email) : users.OrderBy(u => u.Email),
+            _ => desc ? users.OrderByDescending(u => u.CreatedAt) : users.OrderBy(u => u.CreatedAt),
+        };
+        ordered = ordered.ThenByDescending(u => u.Id); // a stable order, so pages never overlap
+        var rows = ordered.Select(u => new AdminUserRow(u.Id, u.FullName, u.Email, u.Role, u.Status, u.Employer == null ? null : u.Employer.Name, u.Position, u.CreatedAt));
 
         if (query.Page is not { } page)
         {
@@ -56,7 +85,7 @@ internal sealed class EfAdminRepository(JobHotDbContext db) : IAdminRepository
 
     public async Task<AdminOutcome> UpdateUserAsync(int id, AdminUserUpdate update, CancellationToken ct)
     {
-        var target = await db.Users.AsNoTracking().Where(u => u.Id == id).Select(u => new AccountState(u.Id, u.Role, u.Status)).FirstOrDefaultAsync(ct);
+        var target = await db.Users.AsNoTracking().Where(u => u.Id == id && u.DeletedAt == null).Select(u => new AccountState(u.Id, u.Role, u.Status)).FirstOrDefaultAsync(ct);
         if (target is null) return AdminOutcome.NotFound;
         if (target.Role == UserRole.Admin) return AdminOutcome.ProtectedAccount;
 
@@ -92,6 +121,13 @@ internal sealed class EfAdminRepository(JobHotDbContext db) : IAdminRepository
             entry.Property(nameof(UserEntity.Status)).IsModified = true;
         }
 
+        // An account made an employer needs its company row (patch 004), or it could not name a company or post a job.
+        if (update.Role == UserRole.Employer && !await db.Employers.AnyAsync(e => e.UserId == id, ct))
+        {
+            var now = DateTime.UtcNow;
+            db.Employers.Add(new EmployerEntity { UserId = id, CreatedAt = now, UpdatedAt = now });
+        }
+
         try
         {
             await db.SaveChangesAsync(ct);
@@ -115,15 +151,19 @@ internal sealed class EfAdminRepository(JobHotDbContext db) : IAdminRepository
         {
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
-            var target = await db.Users.AsNoTracking().Where(u => u.Id == id).Select(u => new AccountState(u.Id, u.Role, u.Status)).FirstOrDefaultAsync(ct);
+            var target = await db.Users.AsNoTracking().Where(u => u.Id == id && u.DeletedAt == null).Select(u => new AccountState(u.Id, u.Role, u.Status)).FirstOrDefaultAsync(ct);
             if (target is null) return AdminOutcome.NotFound;
             if (target.Role == UserRole.Admin) return AdminOutcome.ProtectedAccount;
 
-            // The foreign key would leave the employer's live postings ownerless (NEW-16): close them first, in the same transaction.
-            await db.Jobs.Where(j => j.EmployerId == id && j.Status != JobStatus.Closed)
+            // Soft delete (patch 004): the row stays, so the account's applications, saved jobs and audit references keep their meaning and the
+            // e-mail address stays reserved. `suspended` as well, so a token that is still valid is refused at once.
+            // The employer's live postings are closed first, in the same transaction, so none is left open without an active owner (NEW-16).
+            await db.Jobs.Where(j => j.DeletedAt == null && j.Status != JobStatus.Closed && j.Status != JobStatus.Rejected && db.Employers.Any(e => e.Id == j.CompanyId && e.UserId == id))
                 .ExecuteUpdateAsync(setters => setters.SetProperty(j => j.Status, JobStatus.Closed), ct);
 
-            var deleted = await db.Users.Where(u => u.Id == id && u.Role != UserRole.Admin).ExecuteDeleteAsync(ct);
+            var now = DateTime.UtcNow;
+            var deleted = await db.Users.Where(u => u.Id == id && u.Role != UserRole.Admin && u.DeletedAt == null)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(u => u.DeletedAt, (DateTime?)now).SetProperty(u => u.Status, UserStatus.Suspended), ct);
             await transaction.CommitAsync(ct);
 
             return deleted > 0 ? AdminOutcome.Done : AdminOutcome.NotFound;
@@ -133,7 +173,7 @@ internal sealed class EfAdminRepository(JobHotDbContext db) : IAdminRepository
     // ---- jobs -----------------------------------------------------------------------------------------------------
     public async Task<PagedResult<AdminJobRow>> ListJobsAsync(AdminJobQuery query, CancellationToken ct)
     {
-        var jobs = db.Jobs.AsNoTracking();
+        var jobs = db.Jobs.AsNoTracking().Where(j => j.DeletedAt == null);
 
         if (query.Status is { } status) jobs = jobs.Where(j => j.Status == status);
 
@@ -143,13 +183,22 @@ internal sealed class EfAdminRepository(JobHotDbContext db) : IAdminRepository
             jobs = jobs.Where(j => EF.Functions.Like(j.Title, pattern, EfHelpers.LikeEscapeCharacter) || EF.Functions.Like(j.Company, pattern, EfHelpers.LikeEscapeCharacter));
         }
 
-        var ordered = jobs.OrderByDescending(j => j.CreatedAt).ThenByDescending(j => j.Id);
+        var desc = query.Sort?.Descending ?? true;
+        var ordered = query.Sort?.Key switch
+        {
+            "title" => desc ? jobs.OrderByDescending(j => j.Title) : jobs.OrderBy(j => j.Title),
+            "company" => desc ? jobs.OrderByDescending(j => j.Company) : jobs.OrderBy(j => j.Company),
+            "applications" => desc ? jobs.OrderByDescending(j => db.Applications.Count(a => a.JobId == j.Id)) : jobs.OrderBy(j => db.Applications.Count(a => a.JobId == j.Id)),
+            _ => desc ? jobs.OrderByDescending(j => j.CreatedAt) : jobs.OrderBy(j => j.CreatedAt),
+        };
+        ordered = ordered.ThenByDescending(j => j.Id);
         var rows = ordered.Select(j => new AdminJobRow(
             j.Id, j.Title, j.Company, j.Location, j.WorkType, j.Level, j.Salary, j.Status, j.CreatedAt, j.Deadline,
             db.Applications.Count(a => a.JobId == j.Id),
             j.CategoryId,
             j.Category == null ? null : j.Category.Name,
-            j.Category == null ? null : j.Category.Icon));
+            j.Category == null ? null : j.Category.Icon,
+            j.RejectReason));
 
         if (query.Page is not { } page)
         {
@@ -164,14 +213,27 @@ internal sealed class EfAdminRepository(JobHotDbContext db) : IAdminRepository
 
     public async Task<AdminOutcome> UpdateJobAsync(int id, AdminJobUpdate update, CancellationToken ct)
     {
-        var entity = await db.Jobs.FirstOrDefaultAsync(j => j.Id == id, ct);
+        var entity = await db.Jobs.FirstOrDefaultAsync(j => j.Id == id && j.DeletedAt == null, ct);
         if (entity is null) return AdminOutcome.NotFound;
 
-        if (update.Status is { } status) entity.Status = status;
+        if (update.Status is { } status)
+        {
+            entity.Status = status;
+            entity.RejectReason = null;
+        }
         if (update.Title is not null) entity.Title = update.Title;
         if (update.Company is not null) entity.Company = update.Company;
         if (update.Location is not null) entity.Location = update.Location;
-        if (update.SalaryProvided) entity.Salary = update.Salary;
+        if (update.SalaryProvided)
+        {
+            // The text and the numbers must not disagree: re-read the numbers from the new text (unknown text clears them).
+            var salary = SalaryText.Parse(update.Salary);
+            entity.Salary = update.Salary;
+            entity.SalaryMin = salary.Min;
+            entity.SalaryMax = salary.Max;
+            entity.SalaryCurrency = salary.Currency;
+            entity.SalaryNegotiable = salary.Negotiable;
+        }
 
         await db.SaveChangesAsync(ct);
         return AdminOutcome.Done;
@@ -180,22 +242,82 @@ internal sealed class EfAdminRepository(JobHotDbContext db) : IAdminRepository
     public async Task<AdminOutcome> ApproveJobAsync(int id, CancellationToken ct)
     {
         // The WHERE clause makes "not active yet" and the write one atomic statement.
-        var changed = await db.Jobs.Where(j => j.Id == id && j.Status != JobStatus.Active)
+        var changed = await db.Jobs.Where(j => j.Id == id && j.DeletedAt == null && j.Status == JobStatus.Pending)
             .ExecuteUpdateAsync(setters => setters.SetProperty(j => j.Status, JobStatus.Active), ct);
         if (changed > 0) return AdminOutcome.Done;
 
-        return await db.Jobs.AnyAsync(j => j.Id == id, ct) ? AdminOutcome.AlreadyActive : AdminOutcome.NotFound;
+        var status = await db.Jobs.Where(j => j.Id == id && j.DeletedAt == null).Select(j => (JobStatus?)j.Status).FirstOrDefaultAsync(ct);
+        return status switch { null => AdminOutcome.NotFound, JobStatus.Active => AdminOutcome.AlreadyActive, _ => AdminOutcome.WrongState };
     }
 
-    public async Task<AdminOutcome> DeleteJobAsync(int id, CancellationToken ct) =>
-        await db.Jobs.Where(j => j.Id == id).ExecuteDeleteAsync(ct) > 0 ? AdminOutcome.Done : AdminOutcome.NotFound;
+    public async Task<AdminOutcome> RejectJobAsync(int id, string reason, CancellationToken ct)
+    {
+        var changed = await db.Jobs.Where(j => j.Id == id && j.DeletedAt == null && j.Status == JobStatus.Pending)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(j => j.Status, JobStatus.Rejected).SetProperty(j => j.RejectReason, reason), ct);
+        return changed > 0 ? AdminOutcome.Done : await MissingOrWrongState(id, ct);
+    }
+
+    public async Task<AdminOutcome> ReopenJobAsync(int id, CancellationToken ct)
+    {
+        var changed = await db.Jobs.Where(j => j.Id == id && j.DeletedAt == null && j.Status == JobStatus.Closed)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(j => j.Status, JobStatus.Active), ct);
+        changed += await db.Jobs.Where(j => j.Id == id && j.DeletedAt == null && j.Status == JobStatus.Rejected)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(j => j.Status, JobStatus.Pending).SetProperty(j => j.RejectReason, (string?)null), ct);
+        return changed > 0 ? AdminOutcome.Done : await MissingOrWrongState(id, ct);
+    }
+
+    public async Task<(string Email, string Title)?> FindJobOwnerAsync(int id, CancellationToken ct)
+    {
+        var row = await db.Jobs.Where(j => j.Id == id && j.Employer != null)
+            .SelectMany(j => db.Users.Where(u => u.Id == j.Employer!.UserId && u.DeletedAt == null), (j, u) => new { u.Email, j.Title })
+            .FirstOrDefaultAsync(ct);
+        return row is null ? null : (row.Email, row.Title);
+    }
+
+    private async Task<AdminOutcome> MissingOrWrongState(int id, CancellationToken ct) =>
+        await db.Jobs.AnyAsync(j => j.Id == id && j.DeletedAt == null, ct) ? AdminOutcome.WrongState : AdminOutcome.NotFound;
+
+    public async Task<AdminOutcome> DeleteJobAsync(int id, CancellationToken ct)
+    {
+        // Soft delete (patch 004, NEW-31): applications and saved-job rows keep their posting, which is closed and hidden everywhere.
+        var now = DateTime.UtcNow;
+        var changed = await db.Jobs.Where(j => j.Id == id && j.DeletedAt == null)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(j => j.DeletedAt, (DateTime?)now).SetProperty(j => j.Status, JobStatus.Closed), ct);
+        return changed > 0 ? AdminOutcome.Done : AdminOutcome.NotFound;
+    }
 
     // ---- categories -----------------------------------------------------------------------------------------------
     public async Task<IReadOnlyList<AdminCategory>> ListCategoriesAsync(CancellationToken ct) =>
         await db.Categories.AsNoTracking()
             .OrderBy(c => c.Id)
-            .Select(c => new AdminCategory(c.Id, c.Name, c.Icon, c.CreatedAt, c.Jobs.Count()))
+            .Select(c => new AdminCategory(c.Id, c.Name, c.Icon, c.CreatedAt, c.Jobs.Count(j => j.DeletedAt == null)))
             .ToListAsync(ct);
+
+    public async Task<PagedResult<AdminCategory>> ListCategoriesPageAsync(int page, int pageSize, string? search, AdminSort? sort, CancellationToken ct)
+    {
+        var categories = db.Categories.AsNoTracking();
+        if (search is not null)
+        {
+            var pattern = EfHelpers.ContainsPattern(search);
+            categories = categories.Where(c => EF.Functions.Like(c.Name, pattern, EfHelpers.LikeEscapeCharacter));
+        }
+
+        var desc = sort?.Descending ?? false;
+        var ordered = sort?.Key switch
+        {
+            "name" => desc ? categories.OrderByDescending(c => c.Name) : categories.OrderBy(c => c.Name),
+            "jobs" => desc ? categories.OrderByDescending(c => c.Jobs.Count(j => j.DeletedAt == null)) : categories.OrderBy(c => c.Jobs.Count(j => j.DeletedAt == null)),
+            _ => desc ? categories.OrderByDescending(c => c.Id) : categories.OrderBy(c => c.Id),
+        };
+
+        var total = await categories.CountAsync(ct);
+        var items = await ordered.ThenBy(c => c.Id)
+            .Skip((page - 1) * pageSize).Take(pageSize)
+            .Select(c => new AdminCategory(c.Id, c.Name, c.Icon, c.CreatedAt, c.Jobs.Count(j => j.DeletedAt == null)))
+            .ToListAsync(ct);
+
+        return new PagedResult<AdminCategory>(items, total);
+    }
 
     public async Task<int?> AddCategoryAsync(string name, string icon, CancellationToken ct)
     {
@@ -248,17 +370,18 @@ internal sealed class EfAdminRepository(JobHotDbContext db) : IAdminRepository
 
     public async Task<string?> DescribeJobAsync(int id, CancellationToken ct)
     {
-        var job = await db.Jobs.AsNoTracking().Where(j => j.Id == id).Select(j => new { j.Title, j.Company }).FirstOrDefaultAsync(ct);
+        var job = await db.Jobs.AsNoTracking().Where(j => j.Id == id && j.DeletedAt == null).Select(j => new { j.Title, j.Company }).FirstOrDefaultAsync(ct);
         return job is null ? null : $"{job.Title} — {job.Company}";
     }
 
     public Task<string?> DescribeCategoryAsync(int id, CancellationToken ct) =>
         db.Categories.AsNoTracking().Where(c => c.Id == id).Select(c => c.Name).FirstOrDefaultAsync(ct);
 
-    // ---- inbox (read-only) ----------------------------------------------------------------------------------------
-    public async Task<PagedResult<ContactMessageRow>> ListContactMessagesAsync(string? search, int page, int pageSize, CancellationToken ct)
+    // ---- contact inbox --------------------------------------------------------------------------------------------
+    public async Task<PagedResult<ContactMessageRow>> ListContactMessagesAsync(string? search, int page, int pageSize, AdminSort? sort, CancellationToken ct, string? status = null)
     {
         var messages = db.ContactMessages.AsNoTracking();
+        if (status is not null) messages = messages.Where(m => m.Status == status);
 
         if (search is not null)
         {
@@ -270,13 +393,36 @@ internal sealed class EfAdminRepository(JobHotDbContext db) : IAdminRepository
         }
 
         var total = await messages.CountAsync(ct);
-        var items = await messages
-            .OrderByDescending(m => m.Id)
+        var desc = sort?.Descending ?? true;
+        var ordered = sort?.Key switch
+        {
+            "name" => desc ? messages.OrderByDescending(m => m.Name) : messages.OrderBy(m => m.Name),
+            "email" => desc ? messages.OrderByDescending(m => m.Email) : messages.OrderBy(m => m.Email),
+            "created" => desc ? messages.OrderByDescending(m => m.CreatedAt) : messages.OrderBy(m => m.CreatedAt),
+            _ => messages.OrderByDescending(m => m.Id),
+        };
+        var items = await ordered.ThenByDescending(m => m.Id)
             .Skip((page - 1) * pageSize).Take(pageSize)
-            .Select(m => new ContactMessageRow(m.Id, m.Name, m.Email, m.Message, m.CreatedAt))
+            .Select(m => new ContactMessageRow(m.Id, m.Name, m.Email, m.Message, m.CreatedAt, m.Status, m.ResolvedAt))
             .ToListAsync(ct);
 
         return new PagedResult<ContactMessageRow>(items, total);
+    }
+
+    public async Task<string?> SetContactMessageStatusAsync(int id, string status, DateTime nowUtc, CancellationToken ct)
+    {
+        DateTime? resolvedAt = status == ContactStatus.Resolved ? nowUtc : null;
+
+        // The update applies only to the status that was read, so two administrators cannot both be recorded as moving it from the same state.
+        while (true)
+        {
+            var previous = await db.ContactMessages.AsNoTracking().Where(m => m.Id == id).Select(m => m.Status).FirstOrDefaultAsync(ct);
+            if (previous is null || previous == status) return previous;
+
+            var changed = await db.ContactMessages.Where(m => m.Id == id && m.Status == previous)
+                .ExecuteUpdateAsync(set => set.SetProperty(m => m.Status, status).SetProperty(m => m.ResolvedAt, resolvedAt), ct);
+            if (changed > 0) return previous;
+        }
     }
 
     public async Task<RatingSummary> GetRatingSummaryAsync(CancellationToken ct)
@@ -296,16 +442,32 @@ internal sealed class EfAdminRepository(JobHotDbContext db) : IAdminRepository
         return new RatingSummary(count, count == 0 ? 0 : Math.Round((double)weighted / count, 2), distribution);
     }
 
-    public async Task<PagedResult<RatingRow>> ListRatingsAsync(int? rating, int page, int pageSize, CancellationToken ct)
+    public async Task<RatingPublication> SetRatingPublishedAsync(int id, bool published, CancellationToken ct)
+    {
+        var rating = await db.SiteRatings.Where(r => r.Id == id).Select(r => new { r.Rating, r.Comment }).FirstOrDefaultAsync(ct);
+        if (rating is null) return RatingPublication.NotFound;
+        if (published && (rating.Rating < 4 || string.IsNullOrWhiteSpace(rating.Comment))) return RatingPublication.NotEligible;
+
+        await db.SiteRatings.Where(r => r.Id == id).ExecuteUpdateAsync(set => set.SetProperty(r => r.Published, published), ct);
+        return RatingPublication.Done;
+    }
+
+    public async Task<PagedResult<RatingRow>> ListRatingsAsync(int? rating, int page, int pageSize, AdminSort? sort, CancellationToken ct)
     {
         var ratings = db.SiteRatings.AsNoTracking();
         if (rating is { } stars) ratings = ratings.Where(r => r.Rating == stars);
 
         var total = await ratings.CountAsync(ct);
-        var items = await ratings
-            .OrderByDescending(r => r.Id)
+        var desc = sort?.Descending ?? true;
+        var ordered = sort?.Key switch
+        {
+            "rating" => desc ? ratings.OrderByDescending(r => r.Rating) : ratings.OrderBy(r => r.Rating),
+            "created" => desc ? ratings.OrderByDescending(r => r.CreatedAt) : ratings.OrderBy(r => r.CreatedAt),
+            _ => ratings.OrderByDescending(r => r.Id),
+        };
+        var items = await ordered.ThenByDescending(r => r.Id)
             .Skip((page - 1) * pageSize).Take(pageSize)
-            .Select(r => new RatingRow(r.Id, r.Rating, r.Comment, r.CreatedAt))
+            .Select(r => new RatingRow(r.Id, r.Rating, r.Comment, r.CreatedAt, r.Published))
             .ToListAsync(ct);
 
         return new PagedResult<RatingRow>(items, total);

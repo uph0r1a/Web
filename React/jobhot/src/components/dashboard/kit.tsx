@@ -1,8 +1,9 @@
-import type { ButtonHTMLAttributes, ReactNode, TdHTMLAttributes } from 'react';
+import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { AlertTriangle, type LucideIcon } from 'lucide-react';
 import Button from '../ui/Button';
 import Dialog from '../ui/Dialog';
 import { cx } from '../../lib/format';
+import Card from '../ui/Card';
 
 export const PageHead = ({ title, sub, action }: { title: string; sub?: ReactNode; action?: ReactNode }) => (
     <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
@@ -15,15 +16,9 @@ export const PageHead = ({ title, sub, action }: { title: string; sub?: ReactNod
 );
 
 export const Panel = ({ title, action, className, children }: { title?: string; action?: ReactNode; className?: string; children: ReactNode }) => (
-    <section className={cx('rounded-card border border-line bg-surface p-5', className)}>
-        {(title || action) && (
-            <div className="mb-4 flex items-center justify-between gap-3">
-                {title && <h3 className="text-[15px]">{title}</h3>}
-                {action}
-            </div>
-        )}
+    <Card title={title} action={action} className={className}>
         {children}
-    </section>
+    </Card>
 );
 
 /** Static facts live on neutral tiles — never ember-soft (direction.md §9). */
@@ -38,7 +33,7 @@ export const StatCard = ({ label, value, icon: Icon }: { label: string; value?: 
 );
 
 export const LinkButton = ({ className, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) => (
-    <button type="button" className={cx('rounded-md text-[13px] font-semibold text-ember-deep underline-offset-4 hover:underline focus-ring', className)} {...props} />
+    <button type="button" className={cx('inline-flex min-h-11 items-center rounded-md text-[13px] font-semibold text-ember-deep lg:min-h-0 underline-offset-4 hover:underline focus-ring', className)} {...props} />
 );
 
 export interface PillOption {
@@ -50,21 +45,14 @@ export interface PillOption {
 export const FilterPills = ({ options, value, onChange, label }: { options: PillOption[]; value: string; onChange: (value: string) => void; label: string }) => (
     <div role="group" aria-label={label} className="flex flex-wrap gap-2">
         {options.map(({ value: optionValue, label: optionLabel, count }) => (
-            <button key={optionValue} type="button" aria-pressed={value === optionValue} onClick={() => onChange(optionValue)} className={cx('min-h-10 rounded-pill border px-4 text-sm font-semibold focus-ring', value === optionValue ? 'border-ink bg-ink text-cream' : 'border-line-strong bg-surface text-ink hover:bg-sunken')}>
+            <button key={optionValue} type="button" aria-pressed={value === optionValue} onClick={() => onChange(optionValue)} className={cx('min-h-11 rounded-pill border px-4 text-sm font-semibold focus-ring', value === optionValue ? 'border-ink bg-ink text-cream' : 'border-line-strong bg-surface text-ink hover:bg-sunken')}>
                 {optionLabel}{count !== undefined && <span className="tnum ml-1.5 opacity-80">({count})</span>}
             </button>
         ))}
     </div>
 );
 
-export const TableWrap = ({ children }: { children: ReactNode }) => (
-    <div className="overflow-x-auto rounded-card border border-line bg-surface">
-        <table className="w-full border-collapse text-left text-sm">{children}</table>
-    </div>
-);
-
-export const Th = ({ children }: { children: ReactNode }) => <th scope="col" className="whitespace-nowrap border-b border-line bg-sunken px-4 py-3 text-xs font-bold text-muted">{children}</th>;
-export const Td = ({ className, ...props }: TdHTMLAttributes<HTMLTableCellElement>) => <td className={cx('border-b border-line px-4 py-3 align-middle last:border-b-0', className)} {...props} />;
+export { TableWrap, Th, SortTh, Td } from '../ui/Table';
 
 interface ConfirmDialogProps {
     title: string;
@@ -82,7 +70,7 @@ export const ConfirmDialog = ({ title, children, confirmLabel, onConfirm, onClos
             <div>{children}</div>
         </div>
         <div className="mt-6 flex justify-end gap-3">
-            <Button variant="outline" onClick={onClose}>Hủy</Button>
+            <Button variant="secondary" onClick={onClose}>Hủy</Button>
             <Button variant="danger" loading={loading} onClick={onConfirm}>{confirmLabel}</Button>
         </div>
     </Dialog>

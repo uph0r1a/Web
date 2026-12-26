@@ -1,16 +1,16 @@
 import { useState } from 'react';
 import { ScrollText } from 'lucide-react';
-import { PageHead, TableWrap, Th, Td } from '../dashboard/kit';
+import { PageHead, TableWrap, Th, SortTh, Td } from '../dashboard/kit';
 import Pagination from '../dashboard/Pagination';
 import Chip, { type ChipTone } from '../ui/Chip';
-import { DenseSelect } from '../ui/Field';
+import { DenseInput, DenseSelect } from '../ui/Field';
+import { useDebounced } from '../../hooks/useDebounced';
 import { EmptyState, ErrorState } from '../ui/States';
 import Skeleton from '../ui/Skeleton';
 import { useRest } from '../../hooks/useRest';
-import type { Paged } from '../../lib/api';
-import { formatDateTime } from '../../lib/format';
-import type { AuditEntry } from '../../types/rest';
+import { cleanQuery, formatDateTime } from '../../lib/format';
 import { ADMIN_PAGE_SIZE } from './constants';
+import * as schemas from '../../lib/apiSchemas';
 
 export const AUDIT_ACTIONS: Record<string, { label: string; tone: ChipTone }> = {
     'user.update': { label: 'Sửa người dùng', tone: 'info' },
@@ -21,19 +21,40 @@ export const AUDIT_ACTIONS: Record<string, { label: string; tone: ChipTone }> = 
     'category.create': { label: 'Thêm danh mục', tone: 'success' },
     'category.update': { label: 'Sửa danh mục', tone: 'info' },
     'category.delete': { label: 'Xóa danh mục', tone: 'danger' },
+    'message.status': { label: 'Xử lý tin liên hệ', tone: 'info' },
+    'rating.publish': { label: 'Công khai đánh giá', tone: 'success' },
+    'rating.unpublish': { label: 'Ẩn đánh giá', tone: 'info' },
 };
 
 /** Who did what, newest first. Append-only on the server: this screen has no way to edit or remove an entry. */
 const AuditTab = () => {
     const [action, setAction] = useState('all');
     const [page, setPage] = useState(1);
-    const list = useRest<Paged<AuditEntry>>('/admin/audit-log', { action: action === 'all' ? undefined : action, page, pageSize: ADMIN_PAGE_SIZE });
+    const [search, setSearch] = useState('');
+    const [sort, setSort] = useState('-created');
+    const term = useDebounced(cleanQuery(search));
+    const sortBy = (value: string) => {
+        setSort(value);
+        setPage(1);
+    };
+    const list = useRest('/admin/audit-log', schemas.paged(schemas.auditEntry), { action: action === 'all' ? undefined : action, search: term || undefined, sort, page, pageSize: ADMIN_PAGE_SIZE });
     const entries = list.data?.items ?? [];
 
     return (
         <>
             <PageHead title="Nhật ký quản trị" sub={list.data ? `${list.data.total} thao tác đã ghi` : 'Mọi thay đổi do quản trị viên thực hiện.'} />
-            <div className="mb-4">
+            <div className="mb-4 flex flex-wrap gap-3">
+                <DenseInput
+                    aria-label="Tìm trong nhật ký"
+                    type="search"
+                    value={search}
+                    onChange={(event) => {
+                        setSearch(event.target.value);
+                        setPage(1);
+                    }}
+                    placeholder="Tìm theo quản trị viên, đối tượng"
+                    className="max-w-xs"
+                />
                 <DenseSelect
                     aria-label="Lọc theo thao tác"
                     value={action}
@@ -60,16 +81,22 @@ const AuditTab = () => {
                 </div>
             ) : entries.length === 0 ? (
                 <EmptyState icon={ScrollText} title="Chưa có thao tác nào" className="rounded-card border border-line bg-surface">
-                    {action === 'all' ? 'Các thay đổi của quản trị viên sẽ được ghi lại ở đây.' : 'Không có thao tác nào thuộc loại này.'}
+                    {term ? 'Thử đổi từ khóa tìm kiếm.' : action === 'all' ? 'Các thay đổi của quản trị viên sẽ được ghi lại ở đây.' : 'Không có thao tác nào thuộc loại này.'}
                 </EmptyState>
             ) : (
                 <div className={list.loading ? 'opacity-60' : undefined} aria-busy={list.loading}>
                     <TableWrap>
                         <thead>
                             <tr>
-                                {['Thời gian', 'Quản trị viên', 'Thao tác', 'Đối tượng', 'Chi tiết'].map((h) => (
-                                    <Th key={h}>{h}</Th>
-                                ))}
+                                <SortTh column="created" sort={sort} onSort={sortBy}>
+                                    Thời gian
+                                </SortTh>
+                                <Th>Quản trị viên</Th>
+                                <SortTh column="action" sort={sort} onSort={sortBy}>
+                                    Thao tác
+                                </SortTh>
+                                <Th>Đối tượng</Th>
+                                <Th>Chi tiết</Th>
                             </tr>
                         </thead>
                         <tbody>

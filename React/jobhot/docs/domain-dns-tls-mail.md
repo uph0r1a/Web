@@ -1,6 +1,6 @@
 # Domain, DNS, TLS and mail (DEP-11)
 
-What to do, in order, to put JobHot on a real domain with a valid certificate and mail that lands in inboxes. Companion files: `deploy/Caddyfile` (the proxy that gets the certificate), `scripts/domain-check.mjs` (checks every step below from the outside), `docs/custom-domain.md` (one site versus two: cookies, CSRF, `SITE_URL`) and `docs/decisions/ADR-frontend-host.md` (where the front end runs).
+What to do, in order, to put JobHot on a real domain with a valid certificate and mail that lands in inboxes. Companion files: `deploy/Caddyfile` (the proxy that gets the certificate), `scripts/domain-check.ts` (checks every step below from the outside), `docs/custom-domain.md` (one site versus two: cookies, CSRF, `SITE_URL`) and `docs/decisions/ADR-frontend-host.md` (where the front end runs).
 
 **Status: written and tested, not executed.** No domain was registered, no DNS record was created, no certificate was requested and no mail was sent from here. The repository side is done and tested: the Caddy HSTS switch (against a real Caddy 2.10.0, `scripts/smoke-caddy.py`) and the checker (23 unit tests; its HTTP/TLS part was run against a public site, its mail-DNS part could not be run live because this environment's resolver answers only address lookups). Everything marked **You** below needs an account or a decision that only the owner has.
 
@@ -34,7 +34,7 @@ Create these. Lower TTLs (300 s) while setting up, raise them (3600 s) once it w
 Check what the world sees (not what the registrar's screen says):
 
 ```bash
-node scripts/domain-check.mjs --domain jobhot.example --expect-ip 203.0.113.10 --dkim-selector <selector> --skip-http
+node scripts/domain-check.ts --domain jobhot.example --expect-ip 203.0.113.10 --dkim-selector <selector> --skip-http
 ```
 
 DNS changes spread at the speed of the old TTL. To ask a specific resolver, or the domain's own name servers, add `--dns-server 1.1.1.1` (repeatable).
@@ -52,7 +52,7 @@ Ports **80 and 443** (TCP; and 443/UDP if you want HTTP/3) reachable from the in
 - **First try: use the staging authority.** Add `acme_ca https://acme-staging-v02.api.letsencrypt.org/directory` to the global options block of the Caddyfile for the first run; browsers will not trust that certificate, but a green run proves DNS, ports and the volume. Remove the line afterwards and clear the staging data (`docker volume rm`, or delete the `caddy/certificates` folder) so the real one is requested.
 - **Behind another proxy or CDN** (Cloudflare orange cloud, a load balancer that terminates TLS): Caddy cannot complete the challenge itself. Then terminate TLS there, keep the origin on https with the CDN's origin certificate, and do not enable HSTS at the origin until that chain is verified.
 
-Verify: `node scripts/domain-check.mjs --domain jobhot.example` must show `PASS` for `Certificate names`, `Certificate expiry`, `HTTP to HTTPS` and `HTTPS site`. A `WARN` of "N days left; renewal should already have happened" with fewer than 30 days means renewal is failing: read the Caddy log.
+Verify: `node scripts/domain-check.ts --domain jobhot.example` must show `PASS` for `Certificate names`, `Certificate expiry`, `HTTP to HTTPS` and `HTTPS site`. A `WARN` of "N days left; renewal should already have happened" with fewer than 30 days means renewal is failing: read the Caddy log.
 
 ## 4. Mail: a dedicated sender with SPF, DKIM and DMARC (NEW-07, NEW-24)
 
@@ -94,9 +94,26 @@ The `rua` address must be a mailbox someone reads, or a reporting service. Align
 
 ### 4.4 Prove it
 
-1. `node scripts/domain-check.mjs --domain jobhot.example --dkim-selector <selector> --skip-http` is all `PASS` (a `WARN` for `p=none` is fine at step 1).
+1. `node scripts/domain-check.ts --domain jobhot.example --dkim-selector <selector> --skip-http` is all `PASS` (a `WARN` for `p=none` is fine at step 1).
 2. Trigger one real mail (the password-reset flow to an address you control, in staging first) and open the full headers: you want `spf=pass`, `dkim=pass` and `dmarc=pass` in `Authentication-Results` (in Gmail: "Show original").
 3. Send one to a second provider (Outlook.com, a university address) as well; they filter differently.
+
+### 4.5 Starter option: a Gmail account (owner's choice, 2026-12-14)
+
+Until there is a domain and real mail volume, the API can send through a Gmail account, as the old PHPMailer set-up did. Use a **new account made only for JobHot** (never a personal one) with 2-step verification on, then create an **app password** (Google Account, Security, 2-Step Verification, App passwords; 16 characters). The existing SMTP code needs no change:
+
+```
+Email__Smtp__Host=smtp.gmail.com
+Email__Smtp__Port=587
+Email__Smtp__EnableSsl=true
+Email__Smtp__User=<the Gmail address>
+Email__Smtp__Password=<the 16-character app password>
+Email__Smtp__FromAddress=<the same Gmail address>
+Email__Smtp__FromName=JobHot
+Email__Smtp__SiteUrl=https://<your domain>
+```
+
+What it costs: a free account sends to about 500 recipients a day and is not meant for high-frequency application mail (so reset codes can be delayed or refused on a busy day); the sender shows as a Gmail address; and Google is outside Vietnam, so the privacy text must say so (`NEW-146`, ADR section "DEP-21 decision record"). SPF, DKIM and DMARC for **your** domain do not apply to this option (Google signs for `gmail.com`), so skip 4.1 to 4.3 and step 1 of 4.4; the other steps still do. Check that the VPS provider lets outbound port 587 through. Not tested from here (no account, no network route): send one reset mail to a second provider and read `Authentication-Results` before relying on it.
 
 ## 5. HSTS: only once https is verified
 
@@ -117,13 +134,13 @@ Ramp (set `HSTS_VALUE`, redeploy the proxy, re-run `domain-check`, wait):
 
 ## 5b. The Content-Security-Policy: first deploy in report-only mode
 
-`deploy/Caddyfile` sends a real policy (`default-src 'self'`, no `unsafe-inline`, no `unsafe-eval`; the one outside source is the Google Maps frame on the contact page). `node scripts/check-csp.mjs` proves from the build that nothing in `dist/` needs more, and `python3 scripts/csp-browser-check.py` (CI job `proxy`) loads 11 routes of the build in headless Chromium behind the real, enforced policy and fails on any violation; it was run clean on 2026-12-05. It uses a stub API, so it cannot see what real data adds (for example a company logo from a host the policy blocks: logos may be any https image, so that is allowed). So the first time a policy goes live, or after you change it, set `CSP_REPORT_ONLY=1` in the proxy's environment: browsers then log every violation in the console and block nothing. Open the home page, a job, the login, the contact page and an employer dashboard with the console open; when it stays quiet, unset the variable. If the API ever runs on another origin, list it in `CSP_CONNECT_SRC` (for example `https://api.jobhot.example`).
+`deploy/Caddyfile` sends a real policy (`default-src 'self'`, no `unsafe-inline`, no `unsafe-eval`; the one outside source is the Google Maps frame on the contact page). `node scripts/check-csp.ts` proves from the build that nothing in `dist/` needs more, and `python3 scripts/csp-browser-check.py` (CI job `proxy`) loads 11 routes of the build in headless Chromium behind the real, enforced policy and fails on any violation; it was run clean on 2026-12-05. It uses a stub API, so it cannot see what real data adds (for example a company logo from a host the policy blocks: logos may be any https image, so that is allowed). So the first time a policy goes live, or after you change it, set `CSP_REPORT_ONLY=1` in the proxy's environment: browsers then log every violation in the console and block nothing. Open the home page, a job, the login, the contact page and an employer dashboard with the console open; when it stays quiet, unset the variable. If the API ever runs on another origin, list it in `CSP_CONNECT_SRC` (for example `https://api.jobhot.example`).
 
 ## 6. After it is live
 
-- Re-run `node scripts/domain-check.mjs --domain jobhot.example --dkim-selector <selector>` after any DNS, provider or proxy change, and put it in a monthly reminder; `WARN` on certificate expiry under 30 days is the early alarm.
+- Re-run `node scripts/domain-check.ts --domain jobhot.example --dkim-selector <selector>` after any DNS, provider or proxy change, and put it in a monthly reminder; `WARN` on certificate expiry under 30 days is the early alarm.
 - When the domain, its DNS host or the registrar account changes hands, rotate the mail credential and the DKIM key.
-- Record in `docs/deploy.md` (DEP-13) which DNS host and mail provider are used and who can log in to each.
+- Record in `docs/deploy.md` section 14 (DEP-13) which DNS host and mail provider are used and who can log in to each.
 
 ## What the repository does not do
 

@@ -11,14 +11,14 @@ import RatingsTab from '../components/admin/RatingsTab';
 import AuditTab from '../components/admin/AuditTab';
 import useDocumentTitle from '../hooks/useDocumentTitle';
 import { useRest } from '../hooks/useRest';
-import { clearSession, useSession } from '../lib/auth';
-import type { AdminStatsDto } from '../types/rest';
+import { signOut, useSession } from '../lib/auth';
+import * as schemas from '../lib/apiSchemas';
 
 const TABS: DashboardTab<AdminTabId>[] = [
     { id: 'overview', label: 'Tổng quan', icon: LayoutDashboard },
-    { id: 'users', label: 'Quản lý người dùng', icon: Users },
-    { id: 'jobs', label: 'Quản lý bài đăng', icon: ClipboardList },
-    { id: 'categories', label: 'Quản lý danh mục', icon: FolderTree },
+    { id: 'users', label: 'Quản lý người dùng', shortLabel: 'Người dùng', icon: Users },
+    { id: 'jobs', label: 'Quản lý bài đăng', shortLabel: 'Bài đăng', icon: ClipboardList },
+    { id: 'categories', label: 'Quản lý danh mục', shortLabel: 'Danh mục', icon: FolderTree },
     { id: 'messages', label: 'Liên hệ', icon: MessageSquare },
     { id: 'ratings', label: 'Đánh giá', icon: Star },
     { id: 'audit', label: 'Nhật ký', icon: ScrollText },
@@ -35,11 +35,11 @@ const Dashboard = () => {
     const [tab, setTab] = useState<AdminTabId>('overview');
     /** Bumped after every write so the counters (and the job list) refetch. */
     const [version, setVersion] = useState(0);
-    const stats = useRest<AdminStatsDto>('/admin/stats', { v: version });
+    const stats = useRest('/admin/stats', schemas.adminStats, { v: version });
 
     const changed = () => setVersion((value) => value + 1);
     const logout = () => {
-        clearSession();
+        signOut();
         void navigate('/login');
     };
 

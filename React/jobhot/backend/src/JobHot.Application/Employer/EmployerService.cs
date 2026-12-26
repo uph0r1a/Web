@@ -2,6 +2,8 @@ using System.Globalization;
 using System.Text;
 using JobHot.Application.Abstractions;
 using JobHot.Application.Common;
+using JobHot.Application.Files;
+using JobHot.Application.Jobs;
 using JobHot.Domain;
 
 namespace JobHot.Application.Employer;
@@ -22,7 +24,11 @@ public sealed record JobCommand(
     int? Quantity,
     string? Gender,
     string? Experience,
-    string? Deadline);
+    string? Deadline,
+    long? SalaryMin = null,
+    long? SalaryMax = null,
+    string? SalaryCurrency = null,
+    bool SalaryNegotiable = false, string? WorkMode = null);
 
 public sealed record CvDownload(string FileName, string ContentType, byte[] Content);
 
@@ -30,7 +36,7 @@ public sealed record CvDownload(string FileName, string ContentType, byte[] Cont
 /// What a signed-in employer can do. Callers have already proven the account is an active employer; every method here
 /// additionally scopes to that employer's OWN jobs and applicants (a foreign id is always "not found").
 /// </summary>
-public sealed class EmployerService(IEmployerRepository employers, IUserRepository users, TimeProvider clock)
+public sealed class EmployerService(IEmployerRepository employers, IUserRepository users, IFileStorage storage, TimeProvider clock)
 {
     public const int MaxPageSize = 100;
 
@@ -120,7 +126,12 @@ public sealed class EmployerService(IEmployerRepository employers, IUserReposito
 
     public async Task<Result<Unit>> CloseJobAsync(int employerId, int jobId, CancellationToken ct)
     {
-        if (jobId <= 0 || !await employers.SetJobStatusAsync(employerId, jobId, JobStatus.Closed, ct)) return JobNotFound;
+        if (jobId <= 0) return JobNotFound;
+        var job = await GetJobAsync(employerId, jobId, ct);
+        if (!job.IsSuccess) return job.Error;
+        // A rejected posting stays rejected: closing it would let "reopen" publish it unreviewed.
+        if (job.Value.Status == JobStatus.Rejected) return new Error(ErrorKind.Conflict, "job.rejected", "Tin bị từ chối: hãy sửa rồi gửi duyệt lại.");
+        if (!await employers.SetJobStatusAsync(employerId, jobId, JobStatus.Closed, ct)) return JobNotFound;
         return Result<Unit>.Success(default);
     }
 
@@ -129,7 +140,7 @@ public sealed class EmployerService(IEmployerRepository employers, IUserReposito
     {
         var job = await GetJobAsync(employerId, jobId, ct);
         if (!job.IsSuccess) return job.Error;
-        if (job.Value.Status != JobStatus.Closed) return new Error(ErrorKind.Conflict, "job.not_closed", "Chỉ có thể mở lại tin đã đóng.");
+        if (job.Value.Status is not (JobStatus.Closed or JobStatus.Rejected)) return new Error(ErrorKind.Conflict, "job.not_closed", "Chỉ có thể mở lại tin đã đóng.");
 
         await employers.SetJobStatusAsync(employerId, jobId, JobStatus.Pending, ct);
         return Result<Unit>.Success(default);
@@ -163,7 +174,7 @@ public sealed class EmployerService(IEmployerRepository employers, IUserReposito
 
     public async Task<Result<Unit>> SetApplicationStatusAsync(int employerId, int applicationId, string? status, CancellationToken ct)
     {
-        if (!TryParseApplicationStatus(status, out var parsed)) return InvalidStatus();
+        if (!TryParseApplicationStatus(status, out var parsed) || parsed == ApplicationStatus.Withdrawn) return InvalidStatus();
         if (applicationId <= 0 || !await employers.UpdateApplicationStatusAsync(employerId, applicationId, parsed, ct)) return ApplicationNotFound;
 
         return Result<Unit>.Success(default);
@@ -175,34 +186,15 @@ public sealed class EmployerService(IEmployerRepository employers, IUserReposito
         if (cv is null) return ApplicationNotFound;
 
         var unavailable = new Error(ErrorKind.NotFound, "cv.not_available", "Ứng viên chưa tải CV lên.");
-        if (string.IsNullOrEmpty(cv.CvData)) return unavailable;
 
-        var separator = cv.CvData.IndexOf(";base64,", StringComparison.Ordinal);
-        if (separator < 0 || !cv.CvData.StartsWith("data:", StringComparison.Ordinal)) return unavailable;
-
-        var contentType = cv.CvData[5..separator];
-        if (!AllowedCvTypes.Contains(contentType)) contentType = "application/octet-stream";
-
-        try
-        {
-            var bytes = Convert.FromBase64String(cv.CvData[(separator + ";base64,".Length)..]);
-            return Result<CvDownload>.Success(new CvDownload(SafeFileName(cv.CvName), contentType, bytes));
-        }
-        catch (FormatException)
-        {
-            return unavailable;
-        }
+        // The type was decided from the file's magic bytes when it was uploaded, not by the client.
+        if (cv.StorageKey is null) return unavailable;
+        var stored = await storage.ReadAsync(cv.StorageKey, ct);
+        if (stored is null) return unavailable;
+        return Result<CvDownload>.Success(new CvDownload(SafeFileName(cv.FileName), cv.ContentType ?? "application/octet-stream", stored));
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------------
-    private static readonly HashSet<string> AllowedCvTypes =
-    [
-        "application/pdf",
-        "application/msword",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "application/octet-stream",
-    ];
-
     private async Task<Result<JobFields>> ValidateJobAsync(JobCommand c, CancellationToken ct)
     {
         var title = Input.Clean(c.Title);
@@ -235,7 +227,38 @@ public sealed class EmployerService(IEmployerRepository employers, IUserReposito
         if (c.CategoryId is { } categoryId && !await employers.CategoryExistsAsync(categoryId, ct))
             return Invalid("job.invalid_category", "Danh mục không tồn tại.");
 
-        return Result<JobFields>.Success(new JobFields(title, description, requirements, benefits, responsibilities, salary, location, workType, level, c.CategoryId, c.Quantity, gender, experience, deadline));
+        var workMode = Input.CleanOrNull(c.WorkMode);
+        if (workMode is not null && !WorkModes.All.Contains(workMode, StringComparer.Ordinal))
+            return Invalid("job.invalid_work_mode", "Nơi làm việc không hợp lệ.");
+
+        var structured = ResolveSalary(c, salary);
+        if (!structured.IsSuccess) return structured.Error;
+        var (info, displayText) = structured.Value;
+
+        return Result<JobFields>.Success(new JobFields(title, description, requirements, benefits, responsibilities, displayText, location, workType, level, c.CategoryId, c.Quantity, gender, experience, deadline,
+            info.Min, info.Max, info.Currency, info.Negotiable, WorkMode: workMode));
+    }
+
+    /// <summary>
+    /// Structured fields win and the display text is generated from them when it was not typed; a typed text alone is read with
+    /// <see cref="SalaryText.Parse"/> so every posting has numbers when they can be understood. Text and numbers never disagree on the way in.
+    /// </summary>
+    private static Result<(SalaryInfo Info, string? Text)> ResolveSalary(JobCommand c, string? typedText)
+    {
+        var hasNumbers = c.SalaryMin is not null || c.SalaryMax is not null;
+        if (!hasNumbers && !c.SalaryNegotiable) return Result<(SalaryInfo, string?)>.Success((SalaryText.Parse(typedText), typedText));
+
+        var currency = string.IsNullOrWhiteSpace(c.SalaryCurrency) ? SalaryText.Vnd : c.SalaryCurrency.Trim().ToUpperInvariant();
+        if (currency is not (SalaryText.Vnd or SalaryText.Usd)) return Invalid<(SalaryInfo, string?)>("job.invalid_salary_currency", "Đơn vị lương không hợp lệ (VND hoặc USD).");
+        if (c.SalaryNegotiable && hasNumbers) return Invalid<(SalaryInfo, string?)>("job.salary_conflict", "Lương thỏa thuận không thể kèm mức lương cụ thể.");
+        if (c.SalaryMin is < 0 or > SalaryText.MaxAmount || c.SalaryMax is < 0 or > SalaryText.MaxAmount)
+            return Invalid<(SalaryInfo, string?)>("job.invalid_salary", "Mức lương không hợp lệ.");
+        if (c.SalaryMin is { } lo && c.SalaryMax is { } hi && lo > hi) return Invalid<(SalaryInfo, string?)>("job.invalid_salary_range", "Lương tối thiểu không được lớn hơn lương tối đa.");
+
+        var info = new SalaryInfo(c.SalaryMin, c.SalaryMax, currency, c.SalaryNegotiable);
+        var text = typedText ?? SalaryText.Format(info);
+        if (text is { Length: > 100 }) return Invalid<(SalaryInfo, string?)>("job.field_too_long", "Một trường thông tin quá dài.");
+        return Result<(SalaryInfo, string?)>.Success((info, text));
     }
 
     private DateOnly Today() => DateOnly.FromDateTime((clock.GetUtcNow() + VietnamOffset).DateTime);
@@ -246,6 +269,7 @@ public sealed class EmployerService(IEmployerRepository employers, IUserReposito
             "pending" => JobStatus.Pending,
             "active" => JobStatus.Active,
             "closed" => JobStatus.Closed,
+            "rejected" => JobStatus.Rejected,
             _ => null, // empty or unknown = no filter
         };
 
@@ -256,13 +280,16 @@ public sealed class EmployerService(IEmployerRepository employers, IUserReposito
             case "new": status = ApplicationStatus.New; return true;
             case "reviewing": status = ApplicationStatus.Reviewing; return true;
             case "shortlisted": status = ApplicationStatus.Shortlisted; return true;
+            case "interview": status = ApplicationStatus.Interview; return true;
+            case "hired": status = ApplicationStatus.Hired; return true;
             case "rejected": status = ApplicationStatus.Rejected; return true;
+            case "withdrawn": status = ApplicationStatus.Withdrawn; return true; // filterable; only the candidate may set it (see SetApplicationStatusAsync)
             default: status = default; return false;
         }
     }
 
     private static Error InvalidStatus() =>
-        new(ErrorKind.Validation, "application.invalid_status", "Trạng thái không hợp lệ (new, reviewing, shortlisted, rejected).");
+        new(ErrorKind.Validation, "application.invalid_status", "Trạng thái không hợp lệ (new, reviewing, shortlisted, interview, hired, rejected).");
 
     private static bool IsHttpUrl(string value) =>
         Uri.TryCreate(value, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
@@ -281,6 +308,8 @@ public sealed class EmployerService(IEmployerRepository employers, IUserReposito
     }
 
     private static Error Invalid(string code, string message) => new(ErrorKind.Validation, code, message);
+
+    private static Result<T> Invalid<T>(string code, string message) => new Error(ErrorKind.Validation, code, message);
 
     private static bool TooLong(string? value, int max) => value is not null && value.Length > max;
 }

@@ -32,4 +32,7 @@ public sealed class RateLimitOptions
 
     /// <summary>New accounts per IP per hour (each one queues a welcome e-mail). Sized so a classroom behind one address can still sign up.</summary>
     public int RegisterPermitsPerHour { get; init; } = 30;
+
+    /// <summary>Browser error reports per IP per hour (anonymous endpoint, DEP-22). A page that fails in a loop stops reporting after this; the total per minute is capped separately (ErrorTracking:MaxClientEventsPerMinute).</summary>
+    public int ClientErrorPermitsPerHour { get; init; } = 60;
 }

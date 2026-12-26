@@ -16,6 +16,24 @@ internal static class EmailTemplates
         return new EmailMessage(toEmail, null, "Mã xác nhận JobHot", html, text);
     }
 
+    public static EmailMessage EmailChangeCode(string toEmail, string code)
+    {
+        var text = $"Mã xác nhận email mới cho tài khoản JobHot: {code} (có hiệu lực 15 phút). Nếu bạn không yêu cầu, hãy bỏ qua email này.";
+        return new EmailMessage(toEmail, null, "Xác nhận email mới trên JobHot", $"<p>{WebUtility.HtmlEncode(text)}</p>", text);
+    }
+
+    public static EmailMessage EmailChanged(string toEmail)
+    {
+        const string text = "Email đăng nhập của tài khoản JobHot vừa được đổi sang địa chỉ khác. Nếu không phải bạn, hãy liên hệ quản trị viên ngay.";
+        return new EmailMessage(toEmail, null, "Email tài khoản JobHot đã được đổi", $"<p>{WebUtility.HtmlEncode(text)}</p>", text);
+    }
+
+    public static EmailMessage JobRejected(string toEmail, string jobTitle, string reason)
+    {
+        var text = $"Tin tuyển dụng \"{jobTitle}\" chưa được duyệt.\nLý do: {reason}\nHãy sửa tin rồi chọn \"Gửi duyệt lại\" trong trang quản lý tin đăng.";
+        return new EmailMessage(toEmail, null, "Tin tuyển dụng chưa được duyệt - JobHot", $"<p>{WebUtility.HtmlEncode(text).Replace("\n", "<br>")}</p>", text);
+    }
+
     public static EmailMessage Welcome(string toEmail, string toName, string? siteUrl)
     {
         var safeName = WebUtility.HtmlEncode(toName);

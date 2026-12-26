@@ -1,23 +1,25 @@
-import { useState, type ComponentProps } from 'react';
+import { forwardRef, useState, type ComponentPropsWithoutRef } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { TextField } from './Field';
 import { cx } from '../../lib/format';
 
-export const PasswordField = (props: Omit<ComponentProps<typeof TextField>, 'type' | 'trailing'>) => {
+export const PasswordField = forwardRef<HTMLInputElement, Omit<ComponentPropsWithoutRef<typeof TextField>, 'type' | 'trailing'>>((props, ref) => {
     const [visible, setVisible] = useState(false);
 
     return (
         <TextField
             {...props}
+            ref={ref}
             type={visible ? 'text' : 'password'}
             trailing={
-                <button type="button" onClick={() => setVisible((value) => !value)} aria-label={visible ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'} aria-pressed={visible} className="flex size-10 items-center justify-center rounded-control text-muted hover:text-ink focus-ring">
+                <button type="button" onClick={() => setVisible((value) => !value)} aria-label={visible ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'} aria-pressed={visible} className="flex size-11 items-center justify-center rounded-control text-muted hover:text-ink focus-ring">
                     {visible ? <EyeOff className="size-5" aria-hidden="true" /> : <Eye className="size-5" aria-hidden="true" />}
                 </button>
             }
         />
     );
-};
+});
+PasswordField.displayName = 'PasswordField';
 
 const LEVELS: ReadonlyArray<{ label: string; bar: string }> = [
     // index = score (0–4)

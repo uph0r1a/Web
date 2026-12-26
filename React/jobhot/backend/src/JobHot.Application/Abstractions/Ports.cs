@@ -1,3 +1,4 @@
+using JobHot.Application.Files;
 using JobHot.Domain;
 
 namespace JobHot.Application.Abstractions;
@@ -10,11 +11,14 @@ public sealed record JobSearchCriteria(
     string? Category = null,
     /// <summary>1-based page; <c>null</c> returns every match (the legacy contract has no paging).</summary>
     int? Page = null,
-    int PageSize = 20);
+    int PageSize = 20)
+{
+    public long Offset => (Math.Max(1, Page ?? 1) - 1L) * PageSize;
+}
 
 public sealed record PagedResult<T>(IReadOnlyList<T> Items, int Total);
 
-public sealed record NewUser(string FullName, string Email, string PasswordHash, UserRole Role, string? Industry, string? Company, string? Avatar);
+public sealed record NewUser(string FullName, string Email, string PasswordHash, UserRole Role, string? Industry, string? Company, NewStoredFile? AvatarFile, string? ConsentVersion = null, DateTime? ConsentAtUtc = null);
 
 public interface IJobRepository
 {
@@ -38,6 +42,9 @@ public interface IJobRepository
 public interface ICategoryRepository
 {
     Task<IReadOnlyList<CategoryWithCount>> ListWithActiveCountsAsync(CancellationToken ct);
+
+    /// <summary>One page of the same list, by name (then id), with the total number of categories (API-01).</summary>
+    Task<PagedResult<CategoryWithCount>> ListPageAsync(int page, int pageSize, CancellationToken ct);
 }
 
 public interface IUserRepository
@@ -58,6 +65,12 @@ public interface IUserRepository
 
     Task<bool> EmailUsedByOtherAsync(string email, int exceptUserId, CancellationToken ct);
 
+    /// <summary>
+    /// Inserts the <c>stored_files</c> row and makes it the user's current CV or avatar (by <see cref="NewStoredFile.Kind"/>), in one transaction. The old
+    /// file's row and bytes are kept. Returns false when the user does not exist.
+    /// </summary>
+    Task<bool> AttachFileAsync(int userId, NewStoredFile file, CancellationToken ct);
+
     /// <summary>Writes only the columns named in <paramref name="update"/>; returns false when the user does not exist.</summary>
     Task<bool> UpdateSeekerProfileAsync(int id, SeekerProfileUpdate update, CancellationToken ct);
 
@@ -66,9 +79,19 @@ public interface IUserRepository
     /// ends every session issued before it. Returns false when there is no such account.
     /// </summary>
     Task<bool> SetPasswordAsync(string email, string passwordHash, DateTime changedAtUtc, CancellationToken ct);
+
+    /// <summary>
+    /// Hash upgrade after a successful login (NEW-09): swaps <paramref name="currentHash"/> for <paramref name="newHash"/> only if that is still what is stored,
+    /// so a password changed in the meantime is never overwritten. Does NOT touch <c>password_changed_at</c>: the password did not change, so no session ends.
+    /// Returns false when nothing matched.
+    /// </summary>
+    Task<bool> UpgradePasswordHashAsync(int id, string currentHash, string newHash, CancellationToken ct);
 }
 
-/// <summary>Everything a seeker may change. <c>null</c> for <c>Avatar</c>/<c>Cv*</c>/<c>Email</c> means "leave as is"; the text fields are always written (empty → null).</summary>
+/// <summary>
+/// The text fields a seeker may change. <c>null</c> for <c>Email</c> means "leave as is"; the others are always written (empty → null). Files are attached
+/// separately (<see cref="IUserRepository.AttachFileAsync"/>).
+/// </summary>
 public sealed record SeekerProfileUpdate(
     string FullName,
     string? Email,
@@ -80,10 +103,7 @@ public sealed record SeekerProfileUpdate(
     string? Experience,
     string? Skills,
     string? Industry,
-    string? Bio,
-    string? Avatar,
-    string? CvData,
-    string? CvName);
+    string? Bio);
 
 public interface ISavedJobRepository
 {
@@ -95,6 +115,9 @@ public interface ISavedJobRepository
     Task RemoveAsync(int userId, int jobId, CancellationToken ct);
 
     Task<IReadOnlyList<SavedJob>> ListAsync(int userId, CancellationToken ct);
+
+    /// <summary>One page of the person's saved jobs, newest first, with the total (API-01).</summary>
+    Task<PagedResult<SavedJob>> ListPageAsync(int userId, int page, int pageSize, CancellationToken ct);
 }
 
 public interface IApplicationRepository
@@ -105,6 +128,9 @@ public interface IApplicationRepository
     Task<bool> TryCreateAsync(int userId, int jobId, CancellationToken ct);
 
     Task<IReadOnlyList<AppliedJob>> ListForUserAsync(int userId, CancellationToken ct);
+
+    /// <summary>One page of the person's applications, newest first, with the total (API-01).</summary>
+    Task<PagedResult<AppliedJob>> ListPageAsync(int userId, int page, int pageSize, CancellationToken ct);
 }
 
 public interface IPasswordService
@@ -113,6 +139,9 @@ public interface IPasswordService
 
     /// <summary>Verifies against bcrypt hashes, including the <c>$2y$</c> hashes written by PHP's password_hash().</summary>
     bool Verify(string password, string hash);
+
+    /// <summary>True when a hash that verified is weaker than what <see cref="Hash"/> writes today (older format or lower work factor), so the login should rewrite it (NEW-09).</summary>
+    bool NeedsRehash(string hash);
 }
 
 /// <summary>
@@ -124,6 +153,14 @@ public interface IEmailSender
     Task SendWelcomeAsync(string toEmail, string toName, CancellationToken ct);
 
     Task SendPasswordResetCodeAsync(string toEmail, string code, CancellationToken ct);
+
+    /// <summary>NEW-52: tells the employer a posting was turned down, and why.</summary>
+    Task SendJobRejectedAsync(string toEmail, string jobTitle, string reason, CancellationToken ct);
+
+    /// <summary>FEAT-06: the code goes to the new address, the notice to the old one.</summary>
+    Task SendEmailChangeCodeAsync(string toEmail, string code, CancellationToken ct);
+
+    Task SendEmailChangedNoticeAsync(string toEmail, CancellationToken ct);
 }
 
 /// <summary>Random secrets for the password-reset flow (cryptographic RNG; faked in tests).</summary>
@@ -144,7 +181,7 @@ public interface IHasher
 
 public sealed record CompanyUpdate(string Company, string? Email, string? Phone, string? Address, string? Website, string? CompanySize, string? Industry, string? Bio);
 
-/// <summary>The fields an employer edits on a posting.</summary>
+/// <summary>The fields an employer edits on a posting. <c>Salary</c> is the display text; the structured salary is always consistent with it.</summary>
 public sealed record JobFields(
     string Title,
     string Description,
@@ -159,7 +196,12 @@ public sealed record JobFields(
     int? Quantity,
     string? Gender,
     string? Experience,
-    DateOnly Deadline);
+    DateOnly Deadline,
+    long? SalaryMin = null,
+    long? SalaryMax = null,
+    string SalaryCurrency = "VND",
+    bool SalaryNegotiable = false,
+    string? WorkMode = null);
 
 /// <summary>A new posting: the fields plus a snapshot of the company profile (the legacy schema repeats it on every job row).</summary>
 public sealed record NewJob(JobFields Fields, string Company, string? Website, string? CompanySize, string? Field, string? Address, string? CompanyDescription);
@@ -202,21 +244,55 @@ public sealed record NewContactMessage(string Name, string Email, string Message
 
 public sealed record NewRating(int Rating, string? Comment, string? Ip);
 
+/// <summary><c>NotEligible</c>: it has no comment or fewer than four stars, so publishing it would show nothing.</summary>
+public enum RatingPublication { Done, NotFound, NotEligible }
+
 public interface IFeedbackRepository
 {
     Task AddContactMessageAsync(NewContactMessage message, CancellationToken ct);
 
     Task AddRatingAsync(NewRating rating, CancellationToken ct);
+
+    /// <summary>Published ratings of four stars or more that have a comment, newest first (FEAT-22).</summary>
+    Task<IReadOnlyList<RatingRow>> ListFeaturedRatingsAsync(int take, CancellationToken ct);
 }
 
 // ---- administration ---------------------------------------------------------------------------------------------
 
 /// <summary>What a repository did for an admin write. Anything but <c>Done</c> changed nothing (AGENTS.md: never report success for a no-op).</summary>
-public enum AdminOutcome { Done, NotFound, ProtectedAccount, EmailTaken, NameTaken, AlreadyActive }
+public enum AdminOutcome { Done, NotFound, ProtectedAccount, EmailTaken, NameTaken, AlreadyActive, WrongState }
 
-public sealed record AdminUserQuery(string? Search, UserRole? Role, UserStatus? Status, int? Page, int PageSize);
+public sealed record AdminUserQuery(string? Search, UserRole? Role, UserStatus? Status, int? Page, int PageSize, AdminSort? Sort = null);
 
-public sealed record AdminJobQuery(string? Search, JobStatus? Status, int? Page, int PageSize);
+public sealed record AdminJobQuery(string? Search, JobStatus? Status, int? Page, int PageSize, AdminSort? Sort = null);
+
+/// <summary>A sort column of an admin table (UI-13). <c>null</c> in a query means newest first.</summary>
+public sealed record AdminSort(string Key, bool Descending)
+{
+    public static readonly string[] UserKeys = ["created", "name", "email"];
+    public static readonly string[] JobKeys = ["created", "title", "company", "applications"];
+
+    public static readonly string[] CategoryKeys = ["id", "name", "jobs"];
+    public static readonly string[] MessageKeys = ["created", "name", "email"];
+    public static readonly string[] RatingKeys = ["created", "rating"];
+    public static readonly string[] AuditKeys = ["created", "action"];
+
+    /// <summary>"title" is ascending, "-title" descending. False for a key that is not on the list.</summary>
+    public static bool TryParse(string? value, string[] keys, out AdminSort? sort)
+    {
+        sort = null;
+        if (string.IsNullOrEmpty(value)) return true;
+        var descending = value[0] == '-';
+        var key = descending ? value[1..] : value;
+        if (!keys.Contains(key)) return false;
+        sort = new AdminSort(key, descending);
+        return true;
+    }
+}
+
+public enum ActivityKind { Users, Jobs, Applications }
+/// <summary>Rows created in one Vietnam-time month.</summary>
+public sealed record MonthlyCount(ActivityKind Kind, int Year, int Month, int Count);
 
 /// <summary><c>null</c> = leave the column alone.</summary>
 public sealed record AdminUserUpdate(string? FullName, string? Email, UserRole? Role, UserStatus? Status);
@@ -227,6 +303,9 @@ public sealed record AdminJobUpdate(JobStatus? Status, string? Title, string? Co
 public interface IAdminRepository
 {
     Task<AdminStats> GetStatsAsync(CancellationToken ct);
+
+    /// <summary>Sign-ups, postings and applications per month, from <paramref name="sinceUtc"/> on. Months without rows are absent.</summary>
+    Task<IReadOnlyList<MonthlyCount>> GetMonthlyCountsAsync(DateTime sinceUtc, CancellationToken ct);
 
     /// <summary>Everyone except administrators, newest first. <c>Page == null</c> returns every match (legacy contract).</summary>
     Task<PagedResult<AdminUserRow>> ListUsersAsync(AdminUserQuery query, CancellationToken ct);
@@ -245,10 +324,22 @@ public interface IAdminRepository
     /// <summary>Sets the status to <c>active</c>. Done / NotFound / AlreadyActive.</summary>
     Task<AdminOutcome> ApproveJobAsync(int id, CancellationToken ct);
 
+    /// <summary>Only a pending posting can be rejected (NEW-52).</summary>
+    Task<AdminOutcome> RejectJobAsync(int id, string reason, CancellationToken ct);
+
+    /// <summary>A closed posting goes live again; a rejected one goes back to the queue.</summary>
+    Task<AdminOutcome> ReopenJobAsync(int id, CancellationToken ct);
+
+    /// <summary>The employer to tell about a posting, or null when it has no live owner.</summary>
+    Task<(string Email, string Title)?> FindJobOwnerAsync(int id, CancellationToken ct);
+
     /// <summary>Done / NotFound. Applications and saved-job rows of the posting go with it (database cascade).</summary>
     Task<AdminOutcome> DeleteJobAsync(int id, CancellationToken ct);
 
     Task<IReadOnlyList<AdminCategory>> ListCategoriesAsync(CancellationToken ct);
+
+    /// <summary>One page of the same list, by id, with the total number of categories (API-01).</summary>
+    Task<PagedResult<AdminCategory>> ListCategoriesPageAsync(int page, int pageSize, string? search, AdminSort? sort, CancellationToken ct);
 
     /// <summary>The new id, or <c>null</c> when the name is already taken.</summary>
     Task<int?> AddCategoryAsync(string name, string icon, CancellationToken ct);
@@ -266,19 +357,27 @@ public interface IAdminRepository
 
     Task<string?> DescribeCategoryAsync(int id, CancellationToken ct);
 
-    // ---- inbox (read-only) ------------------------------------------------------------------------------------
+    // ---- contact inbox ----------------------------------------------------------------------------------------
     /// <summary>Newest first; <c>Search</c> matches name, e-mail and text.</summary>
-    Task<PagedResult<ContactMessageRow>> ListContactMessagesAsync(string? search, int page, int pageSize, CancellationToken ct);
+    Task<PagedResult<ContactMessageRow>> ListContactMessagesAsync(string? search, int page, int pageSize, AdminSort? sort, CancellationToken ct, string? status = null);
+
+    /// <summary>
+    /// Sets the status; <c>resolved_at</c> becomes <paramref name="nowUtc"/> for "resolved" and empty otherwise. Returns the status it had before
+    /// (equal to <paramref name="status"/> when nothing changed, which leaves the timestamp alone), or <c>null</c> when there is no such message.
+    /// </summary>
+    Task<string?> SetContactMessageStatusAsync(int id, string status, DateTime nowUtc, CancellationToken ct);
 
     Task<RatingSummary> GetRatingSummaryAsync(CancellationToken ct);
 
     /// <summary>Newest first; <c>Rating</c> (1–5) filters to one star level.</summary>
-    Task<PagedResult<RatingRow>> ListRatingsAsync(int? rating, int page, int pageSize, CancellationToken ct);
+    Task<PagedResult<RatingRow>> ListRatingsAsync(int? rating, int page, int pageSize, AdminSort? sort, CancellationToken ct);
+
+    Task<RatingPublication> SetRatingPublishedAsync(int id, bool published, CancellationToken ct);
 }
 
 // ---- audit trail ------------------------------------------------------------------------------------------------
 
-public sealed record AuditQuery(string? Action, int Page, int PageSize);
+public sealed record AuditQuery(string? Action, int Page, int PageSize, string? Search = null, AdminSort? Sort = null);
 
 /// <summary>Append-only record of administrator actions (SEC-19). There is deliberately no update or delete.</summary>
 public interface IAuditLog
