@@ -68,6 +68,9 @@ public sealed class CvDownloadTests
 
     private sealed class CvEmployers : IEmployerRepository
     {
+    public Task<bool> SetApplicationNoteAsync(int employerId, int applicationId, string? note, DateTime now, CancellationToken ct) => Task.FromResult(false);
+    public Task<ApplicantContact?> FindApplicantContactAsync(int employerId, int applicationId, CancellationToken ct) => Task.FromResult<ApplicantContact?>(null);
+    public Task<bool> SetLogoAsync(int employerId, NewStoredFile? file, CancellationToken ct) => Task.FromResult(true);
         public ApplicationCv? Cv { get; set; }
 
         public Task<ApplicationCv?> FindApplicantCvAsync(int employerId, int applicationId, CancellationToken ct) => Task.FromResult(Cv);
@@ -84,15 +87,15 @@ public sealed class CvDownloadTests
 
         public Task<bool> UpdateJobAsync(int employerId, int jobId, JobFields fields, CancellationToken ct) => throw new NotSupportedException();
 
-        public Task<bool> SetJobStatusAsync(int employerId, int jobId, JobStatus status, CancellationToken ct) => throw new NotSupportedException();
+        public Task<bool> SetJobStatusAsync(int employerId, int jobId, JobStatus status, CancellationToken ct, string? screeningFlags = null) => throw new NotSupportedException();
 
         public Task<DeleteJobOutcome> DeleteJobWithoutApplicationsAsync(int employerId, int jobId, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<bool> CategoryExistsAsync(int categoryId, CancellationToken ct) => throw new NotSupportedException();
 
-        public Task<PagedResult<Applicant>> ListApplicantsAsync(int employerId, int? jobId, ApplicationStatus? status, int page, int pageSize, CancellationToken ct) => throw new NotSupportedException();
+        public Task<PagedResult<Applicant>> ListApplicantsAsync(int employerId, int? jobId, ApplicationStatus? status, int page, int pageSize, CancellationToken ct, string? search = null, ApplicantSort sort = ApplicantSort.Newest) => throw new NotSupportedException();
 
-        public Task<bool> UpdateApplicationStatusAsync(int employerId, int applicationId, ApplicationStatus status, CancellationToken ct) => throw new NotSupportedException();
+        public Task<StatusUpdate> UpdateApplicationStatusAsync(int employerId, int applicationId, ApplicationStatus status, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<EmployerSummary> GetSummaryAsync(int employerId, CancellationToken ct) => throw new NotSupportedException();
     }

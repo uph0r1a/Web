@@ -120,6 +120,8 @@ runs "the connection set-up and health check statements work" "SELECT 1; SET NAM
 echo "$PASS passed, $FAIL failed"
 if [[ $FAIL == 0 ]]; then
   echo "To run the real repositories as this account (needs the .NET SDK; the database is dropped when this script runs again):"
-  echo "  JOBHOT_TEST_API_DB='Server=127.0.0.1;Database=jobhot;User ID=$APP_USER;Password=$API_ACCOUNT_PASSWORD (set it when running this script)' dotnet test backend/JobHot.slnx -c Release --filter FullyQualifiedName~ApiAccountFlowsTests"
+  echo "  export API_ACCOUNT_PASSWORD=<a password you choose>, run this script again, then in the same shell:"
+  # \$ is printed as typed: the hint works without the variable, and never shows a password that was set.
+  echo "  JOBHOT_TEST_API_DB=\"Server=127.0.0.1;Database=jobhot;User ID=$APP_USER;Password=\$API_ACCOUNT_PASSWORD\" dotnet test backend/JobHot.slnx -c Release --filter FullyQualifiedName~ApiAccountFlowsTests"
 fi
 [[ $FAIL == 0 ]]

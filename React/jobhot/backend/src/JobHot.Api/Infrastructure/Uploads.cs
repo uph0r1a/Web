@@ -34,7 +34,7 @@ public static class Uploads
 
         try
         {
-            return await request.ReadFormAsync(ct);
+            return NfcInput.Form(await request.ReadFormAsync(ct)); // NEW-124
         }
         catch (InvalidDataException)
         {

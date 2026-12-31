@@ -76,7 +76,9 @@ describe('list endpoints are paged (API-01)', () => {
     // One record or a fixed-shape object, not a list.
     const NOT_A_LIST = new Set([
         'api /avatars/{key}',
+        'api /logos/{key}',
         'api /jobs/{id:int}',
+        'api /lookups/job-options',
         'api /stats',
         'api /me',
         'employer /company',

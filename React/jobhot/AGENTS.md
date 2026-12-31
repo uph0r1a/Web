@@ -111,8 +111,8 @@ Production build: `npm run build` → JS 329.10 kB (99.77 kB gzip), CSS 46.36 kB
 | Dependency audit | `npm audit --audit-level=high` | 0 findings after `npm audit fix` (lockfile only; vite 6.4.2 → 6.4.6) |
 
 ## Known traps (each verified by running the project)
-- **Seeded deadlines are all in the past** (NEW-107): "no open jobs / 0 days left" is a data issue, not a UI bug. Use relative dates in any new seed.
-- **The public API leaks `closed`/`pending` jobs** (SEC-05) and **returns the whole table unpaginated** (NEW-108: 219 MB at 200 k rows). Don't build features on `get-jobs` as is.
+- **Seeded deadlines count from the day of the import** (NEW-107: `CURDATE() + INTERVAL n DAY`), so a database imported weeks ago drifts towards closed postings: `bash scripts/reset-db.sh` refreshes it. Use relative dates in any new seed.
+- **Public job lists are capped at 50 rows and carry no long text** (NEW-108): use `GET /jobs/{id}` for a posting's text, and `cursor`/`nextCursor` to walk `/jobs`. `/jobs/search` still reads every open posting per request (NEW-238). `python3 scripts/check-list-perf.py` checks the list on 50,000 rows of the local scratch database.
 - **Search misses `đ`** typed as `d` (NEW-106): test search changes with `dao tao`, `duong`, `ĐÀO`, not only accented text.
 - `vite.config.ts` is committed at the repo root (BUG-01 fixed); `.gitignore` no longer ignores it. Don't re-add a `vite.config.js` next to it.
 - **Source files are mostly CRLF** (BUG-04): preserve line endings; don't reformat. Use Python (not `cut -c`/`head -c`) to truncate Vietnamese text — byte slicing corrupts UTF-8.

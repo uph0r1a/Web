@@ -29,6 +29,9 @@ public enum RequestClass
 
     /// <summary>The anonymous browser error report (DEP-22).</summary>
     ClientError,
+
+    /// <summary>FEAT-02: an employer e-mailing a candidate.</summary>
+    CandidateMail,
 }
 
 public static class RateLimiting
@@ -45,6 +48,7 @@ public static class RateLimiting
         if (path.Equals("/api/v1/ratings", StringComparison.OrdinalIgnoreCase)) return RequestClass.Rating;
         if (path.Equals("/api/v1/jobs", StringComparison.OrdinalIgnoreCase)) return RequestClass.Search;
         if (path.Equals("/api/v1/client-errors", StringComparison.OrdinalIgnoreCase)) return RequestClass.ClientError;
+        if (path.StartsWith("/api/v1/employer/applications/", StringComparison.OrdinalIgnoreCase) && path.EndsWith("/email", StringComparison.OrdinalIgnoreCase)) return RequestClass.CandidateMail;
         return RequestClass.General;
     }
 
@@ -66,6 +70,7 @@ public static class RateLimiting
         RequestClass.Contact => ("Contact", settings.ContactPermitsPerHour),
         RequestClass.Rating => ("Rating", settings.RatingPermitsPerHour),
         RequestClass.ClientError => ("ClientError", settings.ClientErrorPermitsPerHour),
+        RequestClass.CandidateMail => ("CandidateMail", settings.CandidateMailPermitsPerHour),
         _ => null,
     };
 

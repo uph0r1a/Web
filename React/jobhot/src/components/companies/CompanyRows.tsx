@@ -1,3 +1,4 @@
+import i18n from '../../i18n';
 import { Link } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import CompanyAvatar from '../ui/CompanyAvatar';
@@ -20,7 +21,7 @@ const CompanyRows = ({ companies }: { companies: readonly CompanySummary[] }) =>
                         {company.locations.length > 0 && <p className="truncate text-sm text-muted">{company.locations.join(' · ')}</p>}
                     </div>
                     <span className="tnum flex shrink-0 items-center gap-1.5 text-sm text-muted">
-                        {company.openJobs} việc <ArrowRight className="size-4" aria-hidden="true" />
+                        {company.openJobs} {i18n.t('việc')} <ArrowRight className="size-4" aria-hidden="true" />
                     </span>
                 </Link>
             </li>

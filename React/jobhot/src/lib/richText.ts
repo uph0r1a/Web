@@ -64,7 +64,7 @@ export const parseRichText = (text: string | null | undefined): Block[] => {
 /** For the one-item-per-line fields (requirements, benefits…): each line is a bullet, so a typed list marker is dropped. */
 export const listItems = (text: string | null | undefined): Inline[][] =>
     (text ?? '')
-        .split('\n')
+        .split(/\r?\n/)
         .map((line) => (BULLET.exec(line)?.[1] ?? NUMBER.exec(line)?.[2] ?? line).trim())
         .filter(Boolean)
         .map((line) => parseInline(line));

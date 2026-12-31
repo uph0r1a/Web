@@ -69,14 +69,13 @@ it.each(['?category=IT%7CMarketing', '?category%5B%5D=IT&category%5B%5D=Marketin
     expect(screen.getByText('Role 2')).toBeInTheDocument();
     expect(screen.getAllByLabelText('Bỏ lọc IT')).toHaveLength(1);
 });
-it('searches the loaded jobs, so a slower older search cannot overwrite a newer one (FEAT-08)', async () => {
+it('asks the server for each search and shows its answer (FEAT-07)', async () => {
     await mount();
     const user = userEvent.setup();
-    const before = vi.mocked(fetch).mock.calls.length;
     const field = screen.getByPlaceholderText('Vị trí, kỹ năng, công ty');
     await user.type(field, 'khong co viec nay{Enter}');
     expect(await screen.findByText('Không tìm thấy việc phù hợp')).toBeInTheDocument();
-    expect(vi.mocked(fetch).mock.calls.length).toBe(before);
+    expect(String(vi.mocked(fetch).mock.calls.at(-1)?.[0])).toContain('/jobs/search?keyword=khong%20co%20viec%20nay');
 });
 
 it('says nothing about a count when the list could not be loaded, and shows one when it could', async () => {

@@ -4,6 +4,7 @@ namespace JobHot.Harness;
 
 public sealed class FakeAccounts(Store s) : IAccountRepository
 {
+    public Task<bool> ExtendSessionAsync(int userId, string tokenHash, DateTime now, DateTime expiresAt, DateTime createdAfter, CancellationToken ct) => Task.FromResult(true);
     private readonly List<(int User, SessionRow Row, string Hash)> _sessions = [];
     private readonly Dictionary<int, PendingEmail> _pending = [];
 

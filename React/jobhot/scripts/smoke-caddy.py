@@ -81,7 +81,7 @@ def request(method, path, headers=None, body=None, port=CADDY_PORT, https=False)
         pass  # the server answered (413) and hung up before the whole body was sent; its answer is still readable
     response = connection.getresponse()
     data = response.read()
-    result = (response.status, {k.lower(): v for k, v in response.getheaders()}, data)
+    result = (response.status, {k.lower(): ", ".join(response.headers.get_all(k)) for k, _ in response.getheaders()}, data)
     connection.close()
     return result
 
@@ -213,9 +213,9 @@ def main():
     caddy = os.environ.get("CADDY_BIN") or shutil.which("caddy")
     if not caddy:
         sys.exit("caddy binary not found: install Caddy or set CADDY_BIN")
-    index = DIST / "index.html"
+    index = DIST / "app-shell.html"
     if not index.exists():
-        sys.exit("dist/index.html is missing: run `npm run build` first")
+        sys.exit("dist/app-shell.html is missing: run `npm run build` first")
     assets = sorted((DIST / "assets").glob("*.js"))
     if not assets:
         sys.exit("dist/assets has no .js file: run `npm run build` first")
@@ -241,10 +241,26 @@ def main():
             sys.exit("caddy did not start")
 
         # --- SPA fallback and shell caching
-        for path in ("/", "/jobs", "/jobs/12", "/jobs/12?keyword=dao%20tao", "/employer", "/admin", "/forgot-password", "/jobs/12/", "/privacy/"):
+        for path in ("/jobs/12", "/jobs/12?keyword=dao%20tao", "/employer", "/admin", "/forgot-password", "/jobs/12/", "/privacy/"):
             status, headers, body = request("GET", path)
-            check(f"GET {path} serves index.html", status == 200 and body == shell and "text/html" in headers.get("content-type", ""), (status, headers.get("content-type"), len(body)))
+            check(f"GET {path} serves the app shell", status == 200 and body == shell and "text/html" in headers.get("content-type", ""), (status, headers.get("content-type"), len(body)))
             check(f"GET {path} revalidates", headers.get("cache-control") == "public, max-age=0, must-revalidate", headers.get("cache-control"))
+        # FEAT-33/35: prerendered files, bots to the API's job page, people (Zalo's in-app browser too) to the app, sitemaps to the API
+        for path, file in (("/", "index.html"), ("/jobs", "jobs/index.html"), ("/about/", "about/index.html"), ("/companies", "companies/index.html"), ("/contact", "contact/index.html")):
+            status, headers, body = request("GET", path)
+            check(f"GET {path} serves its prerendered file", status == 200 and body == (DIST / file).read_bytes(), (status, len(body)))
+        for agent, path in (("facebookexternalhit/1.1", "/jobs/12"), ("Mozilla/5.0 (compatible; Googlebot/2.1)", "/viec-lam/ky-su-12"), ("ZaloBot", "/viec-lam/12")):
+            seen.clear()
+            status, headers, body = request("GET", path, headers={"User-Agent": agent})
+            check(f"bot {agent.split('/')[0]} {path} is answered by /seo/jobs/12", "/seo/jobs/12" in str(seen) and body != shell, (status, seen))
+        seen.clear()
+        status, headers, body = request("GET", "/viec-lam/ky-su-12", headers={"User-Agent": "Mozilla/5.0 Mobile Safari/537.36 Zalo android/12100752"})
+        check("Zalo's in-app browser gets the app", body == shell and not seen and "User-Agent" in headers.get("vary", ""), (status, seen, body == shell, headers.get("vary")))
+        for path in ("/sitemap.xml", "/sitemap-pages.xml", "/sitemap-jobs.xml"):
+            seen.clear()
+            request("GET", path)
+            check(f"{path} comes from the API", path in str(seen), seen)
+
         # UI-14: an unknown address is a real 404 that still carries the app (it draws the 404 page); API and asset errors stay plain
         for path in ("/some/deep/client/route", "/jobz", "/jobs/12/extra/segments"):
             status, headers, body = request("GET", path)

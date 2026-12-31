@@ -6,6 +6,8 @@ namespace JobHot.Infrastructure.Persistence;
 
 internal sealed class UserEntity
 {
+    /// <summary>Computed by the database (patch 023).</summary>
+    public string? RowVersion { get; set; }
     public int Id { get; set; }
     public string FullName { get; set; } = "";
     public string Email { get; set; } = "";
@@ -14,6 +16,10 @@ internal sealed class UserEntity
     public UserStatus Status { get; set; }
     /// <summary>UTC, whole seconds. Tokens issued before it are refused (SEC-16). Created by backend/db/003_session_revocation_and_audit.sql.</summary>
     public DateTime? PasswordChangedAt { get; set; }
+    /// <summary><c>vi</c>, <c>en</c> or not chosen (patch 032).</summary>
+    public string? Language { get; set; }
+    public bool EmailVerificationRequired { get; set; }
+    public DateTime? EmailVerifiedAt { get; set; }
     public string? Industry { get; set; }
     public string? Phone { get; set; }
     public DateOnly? Dob { get; set; }
@@ -65,6 +71,7 @@ internal sealed class CompanyFollowEntity
 
 internal sealed class EmployerEntity
 {
+    public int? LogoFileId { get; set; }
     public int Id { get; set; }
     public int UserId { get; set; }
     public string? Name { get; set; }
@@ -74,6 +81,9 @@ internal sealed class EmployerEntity
     public string? Address { get; set; }
     public string? Phone { get; set; }
     public string? Description { get; set; }
+    public string? TaxCode { get; set; }
+    /// <summary>UTC; <c>null</c> = not verified (NEW-126).</summary>
+    public DateTime? VerifiedAt { get; set; }
     /// <summary>UTC.</summary>
     public DateTime CreatedAt { get; set; }
     /// <summary>UTC; set by the application on every change.</summary>
@@ -92,6 +102,8 @@ internal sealed class CategoryEntity
 
 internal sealed class JobEntity
 {
+    /// <summary>Computed by the database (patch 023).</summary>
+    public string? RowVersion { get; set; }
     public int Id { get; set; }
     /// <summary>Owner of the posting (patch 004). Patch 010 dropped the legacy <c>employer_id</c> column.</summary>
     public int? CompanyId { get; set; }
@@ -112,10 +124,12 @@ internal sealed class JobEntity
     public string? Benefits { get; set; }
     public string? Responsibilities { get; set; }
     public int? Quantity { get; set; }
+    public bool RequiresCv { get; set; }
     public string? Gender { get; set; }
     public string? Experience { get; set; }
     public string? WorkMode { get; set; }
     public string? RejectReason { get; set; }
+    public string? ScreeningFlags { get; set; }
     public string? CompanyWebsite { get; set; }
     public string? CompanySize { get; set; }
     public string? CompanyField { get; set; }
@@ -139,10 +153,28 @@ internal sealed class ApplicationEntity
     public ApplicationStatus Status { get; set; }
     public DateTime? AppliedAt { get; set; }
     /// <summary>The CV the candidate had when applying; later profile changes do not touch it (NEW-20).</summary>
+    public string? CoverLetter { get; set; }
     public int? CvFileId { get; set; }
     public StoredFileEntity? CvFile { get; set; }
     public JobEntity Job { get; set; } = null!;
     public UserEntity User { get; set; } = null!;
+}
+
+internal sealed class ApplicationEventEntity
+{
+    public int Id { get; set; }
+    public int ApplicationId { get; set; }
+    public string Status { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+    public DateTime? SeenAt { get; set; }
+}
+
+internal sealed class ApplicationNoteEntity
+{
+    public int ApplicationId { get; set; }
+    public int EmployerId { get; set; }
+    public string Note { get; set; } = "";
+    public DateTime UpdatedAt { get; set; }
 }
 
 internal sealed class SessionEntity
@@ -170,12 +202,42 @@ internal sealed class EmailChangeEntity
     public int Attempts { get; set; }
 }
 
+internal sealed class ReminderPreferenceEntity
+{
+    public int UserId { get; set; }
+    public bool Deadlines { get; set; }
+    public bool StaleApplications { get; set; }
+}
+
+internal sealed class ReminderSentEntity
+{
+    public string Kind { get; set; } = "";
+    public int RefId { get; set; }
+    public int UserId { get; set; }
+    public int Bucket { get; set; }
+    public DateTime SentAt { get; set; }
+}
+
+internal sealed class SeekerOpenEntity
+{
+    public int UserId { get; set; }
+    public DateTime OpenedAt { get; set; }
+}
+
+internal sealed class SeekerContactEntity
+{
+    public int EmployerId { get; set; }
+    public int SeekerId { get; set; }
+    public DateTime SentAt { get; set; }
+}
+
 internal sealed class SavedJobEntity
 {
     public int Id { get; set; }
     public int JobId { get; set; }
     public int UserId { get; set; }
     public DateTime? SavedAt { get; set; }
+    public int? ListId { get; set; }
     public JobEntity Job { get; set; } = null!;
 }
 
@@ -202,6 +264,9 @@ internal sealed class SiteRatingEntity
     public string? Ip { get; set; }
     public DateTime? CreatedAt { get; set; }
     public bool Published { get; set; }
+
+    /// <summary>BUG-36: the browser's random id for this rating; unique, null when none was sent.</summary>
+    public string? SubmissionId { get; set; }
 }
 
 internal sealed class PasswordResetEntity
@@ -241,6 +306,59 @@ internal sealed class MessageEntity
     public bool Seen { get; set; }
 }
 
+internal sealed class SavedJobListEntity
+{
+    public int Id { get; set; }
+    public int UserId { get; set; }
+    public string Name { get; set; } = "";
+}
+
+internal sealed class JobReportEntity
+{
+    public int Id { get; set; }
+    public int JobId { get; set; }
+    public int UserId { get; set; }
+    public string Reason { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+    public DateTime? ResolvedAt { get; set; }
+}
+
+internal sealed class NotificationEntity
+{
+    public int Id { get; set; }
+    public int UserId { get; set; }
+    public string Kind { get; set; } = "";
+    public string? Subject { get; set; }
+    public string? Detail { get; set; }
+    public int? RefId { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime? ReadAt { get; set; }
+}
+
+internal sealed class InterviewEntity
+{
+    public int ApplicationId { get; set; }
+    public int EmployerId { get; set; }
+    public DateTime StartsAt { get; set; }
+    public string TimeZone { get; set; } = "";
+    public int DurationMinutes { get; set; }
+    public string Details { get; set; } = "";
+    public string Status { get; set; } = "";
+    public int Revision { get; set; }
+}
+
+internal sealed class PushSubscriptionEntity
+{
+    public int Id { get; set; }
+    public int UserId { get; set; }
+    public string SessionId { get; set; } = "";
+    public string EndpointHash { get; set; } = "";
+    public string Endpoint { get; set; } = "";
+    public string P256dh { get; set; } = "";
+    public string Auth { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+}
+
 internal sealed class SavedSearchEntity
 {
     public int Id { get; set; }
@@ -254,4 +372,33 @@ internal sealed class SavedSearchJobEntity
 {
     public int SearchId { get; set; }
     public int JobId { get; set; }
+}
+
+// backend/db/031 (FEAT-18).
+internal sealed class UserTotpEntity
+{
+    public int UserId { get; set; }
+    public string Secret { get; set; } = "";
+    public DateTime? EnabledAt { get; set; }
+    public long LastStep { get; set; }
+    public int FailedAttempts { get; set; }
+    public DateTime? LockedUntil { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+internal sealed class RecoveryCodeEntity
+{
+    public int Id { get; set; }
+    public int UserId { get; set; }
+    public string CodeHash { get; set; } = "";
+    public DateTime? UsedAt { get; set; }
+}
+
+internal sealed class ExternalLoginEntity
+{
+    public int Id { get; set; }
+    public int UserId { get; set; }
+    public string Provider { get; set; } = "";
+    public byte[] Subject { get; set; } = [];
+    public DateTime CreatedAt { get; set; }
 }

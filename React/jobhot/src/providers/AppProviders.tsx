@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Lock } from 'lucide-react';
@@ -19,7 +20,7 @@ const AppProviders = ({ children }: { children: ReactNode }) => {
     const location = useLocation();
     const [promptReason, setPromptReason] = useState<string | null>(null);
 
-    const requireLogin = useCallback<RequireLogin>((reason = 'để tiếp tục') => {
+    const requireLogin = useCallback<RequireLogin>((reason = i18n.t('để tiếp tục')) => {
         if (getSession().isLoggedIn) return true;
         setPromptReason(reason);
         return false;
@@ -35,10 +36,10 @@ const AppProviders = ({ children }: { children: ReactNode }) => {
             <LoginPromptContext.Provider value={requireLogin}>
                 <MaintenanceGate>{children}</MaintenanceGate>
                 {promptReason && (
-                    <Dialog onClose={() => setPromptReason(null)} title="Đăng nhập để tiếp tục" description={`Bạn cần đăng nhập ${promptReason}.`} size="sm">
+                    <Dialog onClose={() => setPromptReason(null)} title={i18n.t('Đăng nhập để tiếp tục')} description={i18n.t('Bạn cần đăng nhập {{promptReason}}.', { promptReason })} size="sm">
                         <div className="mt-2 flex flex-col gap-3">
-                            <Button size="lg" onClick={() => goTo('/login')}><Lock className="size-4" aria-hidden="true" />Đăng nhập</Button>
-                            <Button size="lg" variant="secondary" onClick={() => goTo('/register')}>Tạo tài khoản mới</Button>
+                            <Button size="lg" onClick={() => goTo('/login')}><Lock className="size-4" aria-hidden="true" />{i18n.t('Đăng nhập')}</Button>
+                            <Button size="lg" variant="secondary" onClick={() => goTo('/register')}>{i18n.t('Tạo tài khoản mới')}</Button>
                         </div>
                     </Dialog>
                 )}

@@ -16,6 +16,16 @@ public sealed class AccessTokenIssuer(IOptionsMonitor<BearerTokenOptions> bearer
 {
     public TimeSpan Lifetime => TimeSpan.FromMinutes(authOptions.Value.AccessTokenMinutes);
 
+    /// <summary>FEAT-12: the same claims (issue time included) with a new expiry.</summary>
+    public IssuedToken Renew(ClaimsPrincipal user)
+    {
+        var scheme = BearerTokenDefaults.AuthenticationScheme;
+        var now = clock.GetUtcNow();
+        var properties = new AuthenticationProperties { IssuedUtc = now, ExpiresUtc = now + Lifetime };
+        var ticket = new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(user.Claims, scheme)), properties, scheme);
+        return new IssuedToken(bearerOptions.Get(scheme).BearerTokenProtector.Protect(ticket), (int)Lifetime.TotalSeconds);
+    }
+
     public IssuedToken Issue(AuthenticatedUser user, string sessionId)
     {
         var scheme = BearerTokenDefaults.AuthenticationScheme;
@@ -25,9 +35,7 @@ public sealed class AccessTokenIssuer(IOptionsMonitor<BearerTokenOptions> bearer
         var identity = new ClaimsIdentity(
             [
                 new Claim(ClaimTypes.NameIdentifier, user.Id.ToString(CultureInfo.InvariantCulture)),
-                new Claim(ClaimTypes.Email, user.Email),
-                new Claim(ClaimTypes.Name, user.Name),
-                new Claim(ClaimTypes.Role, user.Role.ToDb()),
+                // NEW-18: only who it is. Name, e-mail and role can change while the token lives, so they are read from the database.
                 new Claim(CurrentUser.SessionClaim, sessionId),
                 // Issue time in whole seconds: a token older than the account's last password change is refused (SEC-16).
                 new Claim(CurrentUser.IssuedAtClaim, now.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer64),

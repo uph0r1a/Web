@@ -1,3 +1,4 @@
+import i18n from '../../i18n';
 import { useId, useState, type DragEvent } from 'react';
 import { Upload } from 'lucide-react';
 import { cn } from '../../lib/cn';
@@ -24,8 +25,8 @@ const FileDropzone = ({ label, accept, maxBytes, onFile, hint, disabled }: FileD
             .toLowerCase()
             .split(',')
             .map((part) => part.trim());
-        if (!extensions.some((extension) => file.name.toLowerCase().endsWith(extension))) return setError(`Chỉ nhận tệp ${extensions.join(', ')}.`);
-        if (file.size > maxBytes) return setError(`Tệp lớn hơn ${Math.round(maxBytes / 1024 / 1024)} MB.`);
+        if (!extensions.some((extension) => file.name.toLowerCase().endsWith(extension))) return setError(i18n.t('Chỉ nhận tệp {{v0}}.', { v0: extensions.join(', ') }));
+        if (file.size > maxBytes) return setError(i18n.t('Tệp lớn hơn {{v0}} MB.', { v0: Math.round(maxBytes / 1024 / 1024) }));
         setError('');
         onFile(file);
     };

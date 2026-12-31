@@ -1,3 +1,4 @@
+import i18n from '../../i18n';
 import { Panel } from '../dashboard/kit';
 import { ErrorState } from '../ui/States';
 import Skeleton from '../ui/Skeleton';
@@ -5,9 +6,30 @@ import { useRest } from '../../hooks/useRest';
 import * as schemas from '../../lib/apiSchemas';
 
 const SERIES = [
-    { key: 'users', label: 'Người dùng mới', fill: 'fill-ember', swatch: 'bg-ember' },
-    { key: 'jobs', label: 'Tin đăng mới', fill: 'fill-ink', swatch: 'bg-ink' },
-    { key: 'applications', label: 'Lượt ứng tuyển', fill: 'fill-muted', swatch: 'bg-muted' },
+    {
+        key: 'users',
+        get label() {
+            return i18n.t('Người dùng mới');
+        },
+        fill: 'fill-ember',
+        swatch: 'bg-ember',
+    },
+    {
+        key: 'jobs',
+        get label() {
+            return i18n.t('Tin đăng mới');
+        },
+        fill: 'fill-ink',
+        swatch: 'bg-ink',
+    },
+    {
+        key: 'applications',
+        get label() {
+            return i18n.t('Lượt ứng tuyển');
+        },
+        fill: 'fill-muted',
+        swatch: 'bg-muted',
+    },
 ] as const;
 
 const monthLabel = (month: string) => month.split('-').reverse().join('/');
@@ -19,7 +41,7 @@ const ActivityChart = () => {
     const max = Math.max(1, ...months.flatMap((m) => SERIES.map((s) => m[s.key])));
 
     return (
-        <Panel title="Hoạt động 6 tháng gần nhất">
+        <Panel title={i18n.t('Hoạt động 6 tháng gần nhất')}>
             {activity.error && !activity.data ? (
                 <ErrorState message={activity.error} onRetry={activity.reload} />
             ) : !activity.data ? (
@@ -49,10 +71,10 @@ const ActivityChart = () => {
                     {/* The wrapper is what hides it: a table ignores the 1px width of sr-only and made a phone scroll sideways. */}
                     <div className="sr-only">
                         <table>
-                            <caption>Hoạt động theo tháng</caption>
+                            <caption>{i18n.t('Hoạt động theo tháng')}</caption>
                             <thead>
                                 <tr>
-                                    <th scope="col">Tháng</th>
+                                    <th scope="col">{i18n.t('Tháng')}</th>
                                     {SERIES.map((s) => (
                                         <th key={s.key} scope="col">
                                             {s.label}

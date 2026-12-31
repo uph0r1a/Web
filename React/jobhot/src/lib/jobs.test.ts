@@ -18,15 +18,15 @@ describe('fetchJobs', () => {
         const calls = mockFetch({
             'GET /api/v1/jobs': ({ query }) => {
                 const page = Number(query.get('page'));
-                return { body: { items: page === 1 ? Array.from({ length: 100 }, (_, i) => dto(i + 1)) : [dto(101)], page, pageSize: 100, total: 101 } };
+                return { body: { items: page === 1 ? Array.from({ length: 50 }, (_, i) => dto(i + 1)) : [dto(51)], page, pageSize: 50, total: 51 } };
             },
         });
 
         const result = await fetchJobs({ keyword: 'dev', location: '' });
 
         expect(result.ok).toBe(true);
-        expect(result.jobs).toHaveLength(101);
-        expect(result.jobs[0]).toMatchObject({ work_type: 'Full-time', company_website: 'https://a.vn', company_size: '10' });
+        expect(result.jobs).toHaveLength(51);
+        expect(result.jobs[0]).toMatchObject({ work_type: 'Full-time' });
         expect(calls.map((c) => c.query.get('page'))).toEqual(['1', '2']);
         expect(calls[0]!.query.get('keyword')).toBe('dev');
         expect(calls[0]!.query.has('location')).toBe(false);

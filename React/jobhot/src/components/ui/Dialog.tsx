@@ -1,3 +1,4 @@
+import i18n from '../../i18n';
 import { useEffect, useRef, useId, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { cx } from '../../lib/format';
@@ -82,7 +83,7 @@ const Dialog = ({ open = true, onClose, title, description, size = 'md', variant
                         {description && <p id={descriptionId} className="mt-1.5 text-[15px] leading-relaxed text-muted">{description}</p>}
                     </div>
                     {!hideClose && (
-                        <button type="button" onClick={onClose} aria-label="Đóng" className="-mr-2 -mt-1 flex size-11 shrink-0 items-center justify-center rounded-control text-ink hover:bg-sunken focus-ring">
+                        <button type="button" onClick={onClose} aria-label={i18n.t('Đóng')} className="-mr-2 -mt-1 flex size-11 shrink-0 items-center justify-center rounded-control text-ink hover:bg-sunken focus-ring">
                             <X className="size-5" aria-hidden="true" />
                         </button>
                     )}

@@ -1,3 +1,4 @@
+import i18n from '../../i18n';
 import { useState } from 'react';
 import { Link2, Share2, Smartphone } from 'lucide-react';
 import Button from '../ui/Button';
@@ -27,7 +28,7 @@ const ShareButton = ({ title, text, url }: Props) => {
             await navigator.clipboard.writeText(link);
             toast(done);
         } catch {
-            toast('Không sao chép được. Hãy chọn liên kết trong ô và sao chép.', 'error');
+            toast(i18n.t('Không sao chép được. Hãy chọn liên kết trong ô và sao chép.'), 'error');
         }
     };
 
@@ -36,7 +37,7 @@ const ShareButton = ({ title, text, url }: Props) => {
             await navigator.share({ title, text, url: link });
         } catch (error) {
             if (error instanceof DOMException && error.name === 'AbortError') return; // closed the share sheet
-            toast('Không thể chia sẻ. Hãy sao chép liên kết.', 'error');
+            toast(i18n.t('Không thể chia sẻ. Hãy sao chép liên kết.'), 'error');
         }
     };
 
@@ -44,23 +45,23 @@ const ShareButton = ({ title, text, url }: Props) => {
 
     return (
         <>
-            <Button variant="ghost" size="md" onClick={() => setOpen(true)} aria-label="Chia sẻ việc làm" aria-haspopup="dialog">
+            <Button variant="ghost" size="md" onClick={() => setOpen(true)} aria-label={i18n.t('Chia sẻ việc làm')} aria-haspopup="dialog">
                 <Share2 className="size-4" aria-hidden="true" />
-                <span className="hidden sm:inline">Chia sẻ</span>
+                <span className="hidden sm:inline">{i18n.t('Chia sẻ')}</span>
             </Button>
             {open && (
-                <Dialog size="sm" variant="sheet" title="Chia sẻ việc làm" onClose={() => setOpen(false)}>
+                <Dialog size="sm" variant="sheet" title={i18n.t('Chia sẻ việc làm')} onClose={() => setOpen(false)}>
                     <input
                         readOnly
                         value={link}
-                        aria-label="Liên kết việc làm"
+                        aria-label={i18n.t('Liên kết việc làm')}
                         onFocus={(event) => event.target.select()}
                         className="h-11 w-full rounded-control border-[1.5px] border-line-strong bg-sunken px-3 text-base focus-ring"
                     />
                     <div className="mt-3 flex flex-col gap-2">
-                        <Button size="lg" onClick={() => void copy('Đã sao chép liên kết')}>
+                        <Button size="lg" onClick={() => void copy(i18n.t('Đã sao chép liên kết'))}>
                             <Link2 className="size-4" aria-hidden="true" />
-                            Sao chép liên kết
+                            {i18n.t('Sao chép liên kết')}
                         </Button>
                         <Button as="a" variant="secondary" size="lg" href={`https://www.facebook.com/sharer/sharer.php?u=${encoded}`} {...external}>
                             Facebook
@@ -73,12 +74,12 @@ const ShareButton = ({ title, text, url }: Props) => {
                             href="https://chat.zalo.me/"
                             {...external}
                             aria-describedby="zalo-hint"
-                            onClick={() => void copy('Đã sao chép liên kết. Dán vào cuộc trò chuyện Zalo.')}
+                            onClick={() => void copy(i18n.t('Đã sao chép liên kết. Dán vào cuộc trò chuyện Zalo.'))}
                         >
                             Zalo
                         </Button>
                         <p id="zalo-hint" className="text-sm text-muted">
-                            Zalo: liên kết được sao chép sẵn, bạn chỉ cần dán vào cuộc trò chuyện.
+                            {i18n.t('Zalo: liên kết được sao chép sẵn, bạn chỉ cần dán vào cuộc trò chuyện.')}
                         </p>
                         <Button as="a" variant="secondary" size="lg" href={`https://www.linkedin.com/sharing/share-offsite/?url=${encoded}`} {...external}>
                             LinkedIn
@@ -86,7 +87,7 @@ const ShareButton = ({ title, text, url }: Props) => {
                         {canShare && (
                             <Button variant="ghost" size="lg" onClick={() => void shareWithSystem()}>
                                 <Smartphone className="size-4" aria-hidden="true" />
-                                Ứng dụng khác
+                                {i18n.t('Ứng dụng khác')}
                             </Button>
                         )}
                     </div>

@@ -143,3 +143,36 @@ describe('restDownload()', () => {
         });
     });
 });
+
+// NEW-162: with no API behind the address, the SPA fallback answers 200 with index.html. That is not a saved write.
+describe('rest() — a successful status without the expected body', () => {
+    const answer = (status: number, body: string | null, type = 'application/json') =>
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(() => Promise.resolve(new Response(body, { status, headers: { 'Content-Type': type } }))),
+        );
+
+    it.each([
+        ['the SPA fallback page', '<!doctype html><html><body><div id="root"></div></body></html>', 'text/html'],
+        ['cut-off JSON', '{"id":1', 'application/json'],
+        ['an empty 200', '', 'text/plain'],
+    ])('fails a write answered with %s', async (_, body, type) => {
+        answer(200, body, type);
+
+        const result = await rest('/contact', { method: 'POST', body: {} });
+
+        expect(result).toMatchObject({ ok: false, data: undefined, code: 'response.invalid', status: 200, message: 'Phản hồi không hợp lệ.' });
+    });
+
+    it('accepts a JSON answer', async () => {
+        answer(200, '{"id":1}');
+
+        expect(await rest('/contact', { method: 'POST', body: {} })).toMatchObject({ ok: true, data: { id: 1 } });
+    });
+
+    it.each([201, 202, 204])('accepts an intentionally empty %i', async (status) => {
+        answer(status, null);
+
+        expect(await rest('/contact', { method: 'POST', body: {} })).toMatchObject({ ok: true, data: undefined, status });
+    });
+});

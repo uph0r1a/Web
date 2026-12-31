@@ -30,10 +30,10 @@ internal sealed class EfAuditLog(JobHotDbContext db) : IAuditLog
         {
             var pattern = EfHelpers.ContainsPattern(search);
             entries = entries.Where(a =>
-                EF.Functions.Like(a.Action, pattern, EfHelpers.LikeEscapeCharacter)
-                || EF.Functions.Like(a.TargetLabel!, pattern, EfHelpers.LikeEscapeCharacter)
-                || EF.Functions.Like(a.Details!, pattern, EfHelpers.LikeEscapeCharacter)
-                || db.Users.Any(u => u.Id == a.AdminId && (EF.Functions.Like(u.FullName, pattern, EfHelpers.LikeEscapeCharacter) || EF.Functions.Like(u.Email, pattern, EfHelpers.LikeEscapeCharacter))));
+                EF.Functions.Like(EF.Functions.Collate(a.Action, EfHelpers.SearchCollation), pattern, EfHelpers.LikeEscapeCharacter)
+                || EF.Functions.Like(EF.Functions.Collate(a.TargetLabel!, EfHelpers.SearchCollation), pattern, EfHelpers.LikeEscapeCharacter)
+                || EF.Functions.Like(EF.Functions.Collate(a.Details!, EfHelpers.SearchCollation), pattern, EfHelpers.LikeEscapeCharacter)
+                || db.Users.Any(u => u.Id == a.AdminId && (EF.Functions.Like(EF.Functions.Collate(u.FullName, EfHelpers.SearchCollation), pattern, EfHelpers.LikeEscapeCharacter) || EF.Functions.Like(EF.Functions.Collate(u.Email, EfHelpers.SearchCollation), pattern, EfHelpers.LikeEscapeCharacter))));
         }
 
         var desc = query.Sort?.Descending ?? true;

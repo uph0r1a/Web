@@ -75,3 +75,11 @@ dirty data (duplicate categories, 29 salary shapes), the constraints, UTC under 
 entity against `information_schema`. The file layer is covered by unit tests (sniffer, `FileStore`, profile update with rollback, CV download, avatar service) and
 HTTP checks in the e2e harness, and `LocalDiskFileStorage` by tests on a real directory. What it cannot prove is that EF translates the queries: the Infrastructure project was type-checked here against a
 hand-written stub, not run (NuGet is blocked). First run on a machine with NuGet: `dotnet test` and the contract tests.
+
+## Update 2026-12-28 (PRAC-22)
+
+Every index, foreign key and check constraint is now declared in `Persistence/SchemaConstraints.cs`; `backend/tests/schema_check.py` (section 8) fails when it and the database differ, so a new patch adds its line there.
+
+Column types, defaults, computed columns and the two legacy columns no entity reads are in `Persistence/SchemaColumns.cs`, applied only when `dotnet ef` builds the model (`EF.IsDesignTime`), so the running application is unchanged; `schema_check.py` section 9 checks them. On a machine with NuGet run `bash scripts/ef-initial.sh`: it adds the `Initial` migration, builds an empty database from it, compares that with the seed plus patches (`scripts/schema-diff.py`) and, only when they match, writes `backend/db/maintenance/ef-baseline.sql` for existing databases. The three legacy tables (`otp_tokens`, `talent_pool`, `schema_migrations`) and the rows the patches insert are not part of the migration.
+
+A runtime `Database.Migrate()` would report pending model changes, because the design-time model has more detail: apply migrations with `dotnet ef` (script or update), not at application start.

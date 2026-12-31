@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
@@ -6,6 +7,7 @@ import Skeleton from '../components/ui/Skeleton';
 import { ErrorState } from '../components/ui/States';
 import CompanyJobs from '../components/companies/CompanyJobs';
 import FollowButton from '../components/companies/FollowButton';
+import useDocumentMeta from '../hooks/useDocumentMeta';
 import useDocumentTitle from '../hooks/useDocumentTitle';
 import { useRest } from '../hooks/useRest';
 import { useSession } from '../lib/auth';
@@ -21,13 +23,15 @@ const Company = () => {
     const company = useRest(`/companies/${companyId}`, schemas.publicCompany);
     const followed = useRest(seeker ? '/me/followed-companies' : null, schemas.companySummaries);
     const [page, setPage] = useState(1);
-    useDocumentTitle(company.data?.name ?? 'Công ty');
+    useDocumentTitle(company.data?.name ?? i18n.t('Công ty'));
+    const name = company.data?.name;
+    useDocumentMeta(name ? { title: name, description: i18n.t('Việc làm đang tuyển tại {{v0}}.', { v0: name }), path: window.location.pathname } : {});
 
     const facts = company.data
         ? [
-              ['Lĩnh vực', company.data.industry],
-              ['Quy mô', company.data.size],
-              ['Địa chỉ', company.data.address],
+              [i18n.t('Lĩnh vực'), company.data.industry],
+              [i18n.t('Quy mô'), company.data.size],
+              [i18n.t('Địa chỉ'), company.data.address],
               ['Website', company.data.website],
           ].filter((fact): fact is [string, string] => Boolean(fact[1]))
         : [];
@@ -36,7 +40,7 @@ const Company = () => {
         <div className="mx-auto max-w-page px-page pb-16 pt-6 md:pt-10">
             <Link to="/companies" className="inline-flex min-h-11 items-center gap-1.5 rounded-md text-sm font-semibold text-ember-deep focus-ring hover:underline">
                 <ArrowLeft className="size-4" aria-hidden="true" />
-                Tất cả công ty
+                {i18n.t('Tất cả công ty')}
             </Link>
 
             {company.error ? (
@@ -66,8 +70,8 @@ const Company = () => {
                     )}
                     {company.data.description && <p className="reading mt-6 whitespace-pre-line text-muted">{company.data.description}</p>}
 
-                    <h2 className="mb-4 mt-10 text-2xl">Việc đang tuyển</h2>
-                    <CompanyJobs path={`/companies/${companyId}/jobs`} page={page} onPage={setPage} empty="Công ty hiện chưa có tin đang tuyển." />
+                    <h2 className="mb-4 mt-10 text-2xl">{i18n.t('Việc đang tuyển')}</h2>
+                    <CompanyJobs path={`/companies/${companyId}/jobs`} page={page} onPage={setPage} empty={i18n.t('Công ty hiện chưa có tin đang tuyển.')} />
                 </>
             )}
         </div>

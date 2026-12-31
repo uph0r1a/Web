@@ -195,7 +195,7 @@ docker build -t jobhot-web:$TAG \
 
 `DEPLOY_ENV=production` turns on a guard: the build **stops** if any of the three operator values is missing, so the live `/privacy` and `/terms` can never say "[chưa được cấu hình]". These three values are printed on public pages, so they are safe to pass as build arguments. **Do not pass anything secret to a build.**
 
-To sell employer plans, also pass `--build-arg VITE_BILLING=true` and set the three `Billing__*` values for the API. (The web image has never been built yet: `DEP-19`.)
+To sell employer plans, also pass `--build-arg VITE_BILLING=true` and set the three `Billing__*` values for the API. For Google sign-in pass `--build-arg VITE_SOCIAL_PROVIDERS=google` and see `docs/sign-in.md`; install the daily maintenance timer as in `docs/maintenance.md`. (The web image has never been built yet: `DEP-19`.)
 
 (Never built in the sandbox that wrote it, so no size is recorded yet: `DEP-19`. The first build failed because `src` imports two stylesheets from `docs/design/` that the build context did not carry (`DEP-02`, fixed 2026-12-20). Once the `Web image` job is green, take the size from the `Web image` section of the CI run summary (or `>> image size:` in the log) and write it here. What to expect: the Caddy base image plus about 1.4 MB of built app in 62 files; `scripts/smoke-web-image.sh` fails above 120 MB, a loose guard against Node slipping into the image, to be tightened to the measured figure.)
 

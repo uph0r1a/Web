@@ -1,6 +1,7 @@
 """End-to-end checks against the in-memory harness (backend/tests/run-e2e.sh): the real HTTP layer and Application services,
 fake repositories. Covers routing, authorisation, validation, status codes and the password-reset flow.
 It does NOT cover the EF repositories or the SQL patches (they need MariaDB)."""
+import datetime
 import json, os, sys, time, urllib.error, urllib.request
 
 B = os.environ.get('BASE', 'http://127.0.0.1:5099')
@@ -76,6 +77,38 @@ admin = login('admin@jobhot.test', 'Admin#12345')
 emp = login('emp@jobhot.test', 'Employer#123')
 seeker = login('seeker@jobhot.test', 'Seeker#12345')
 check('logins', admin and emp and seeker, (admin, emp, seeker))
+
+# ---- FEAT-03: status history, unread marker, withdraw
+emp3, seek3 = emp, seeker
+mine = lambda: call('GET', '/api/v1/me/applications', token=seek3)[1]['items'][0]
+call('PATCH', '/api/v1/employer/applications/1', {'status': 'reviewing'}, emp3)
+row = mine()
+check('FEAT-03: a status change is in the history and unread', row['status'] == 'reviewing' and [h['status'] for h in row['history']] == ['reviewing'] and row['unread'], row)
+check('FEAT-03: seen clears the marker', call('POST', '/api/v1/me/applications/seen', {'ids': [1]}, seek3)[0] == 204 and not mine()['unread'])
+check('FEAT-03: an employer cannot withdraw', call('DELETE', '/api/v1/me/applications/1', token=emp3)[0] == 403)
+check("FEAT-03: somebody else's application is 404", call('DELETE', '/api/v1/me/applications/999', token=seek3)[0] == 404)
+call('PATCH', '/api/v1/employer/applications/1', {'status': 'rejected'}, emp3)
+decided = call('DELETE', '/api/v1/me/applications/1', token=seek3)
+check('FEAT-03: a decided application cannot be withdrawn', decided[0] == 409 and decided[1]['code'] == 'application.decided', decided)
+call('PATCH', '/api/v1/employer/applications/1', {'status': 'interview'}, emp3)
+check('FEAT-03: withdraw, twice', [call('DELETE', '/api/v1/me/applications/1', token=seek3)[0] for _ in range(2)] == [204, 204] and mine()['status'] == 'withdrawn')
+after = call('PATCH', '/api/v1/employer/applications/1', {'status': 'hired'}, emp3)
+check('FEAT-03: a withdrawn application stays withdrawn', after[0] == 409 and after[1]['code'] == 'application.withdrawn' and mine()['status'] == 'withdrawn', after)
+
+
+# FEAT-16: status changes and approvals reach the right person
+NOTES = '/api/v1/me/notifications'
+check('FEAT-16: a guest has no notifications', call('GET', NOTES)[0] == 401)
+status_notes = lambda: [x for x in call('GET', NOTES, token=seek3)[1]['items'] if x['kind'] == 'application.status']
+check('FEAT-16: status changes reach the applicant', [x['refId'] for x in status_notes()][:1] == [1], status_notes())
+call('POST', '/api/v1/me/applications/seen', {'ids': [1]}, seek3)
+check('FEAT-16: seeing the applications reads those notices', all(x['read'] for x in status_notes()), status_notes())
+root = login('admin@jobhot.test', 'Admin#12345')
+call('PATCH', '/api/v1/admin/jobs/1', {'status': 'pending'}, root)
+c, _ = call('POST', '/api/v1/admin/jobs/1/approve', token=root)
+c2, b = call('GET', NOTES, token=emp3)
+top = b['items'][0] if c2 == 200 and b['items'] else {}
+check('FEAT-16: an approval reaches the employer', c == 204 and top.get('kind') == 'job.approved' and top.get('refId') == 1, (c, c2, b))
 
 # ---- API-07: call the routes no later check reads, while the seed is untouched, so the comparison at the end covers their bodies
 for path in ('/stats', '/jobs/1'):
@@ -258,6 +291,37 @@ c, _ = call('PATCH', '/api/v1/admin/users/4', {'status': 'active'}, admin)
 check('reactivate', c == 204, c)
 c, b = call('PATCH', '/api/v1/admin/users/1', {'status': 'suspended'}, admin)
 check('cannot touch admin (403)', c == 403, (c, b))
+# NEW-126: only an administrator verifies, and a no-op is never reported as success
+verify = {'verified': True, 'company': 'ACME'}
+check('NEW-126: an employer cannot verify itself', call('PUT', '/api/v1/admin/users/2/verification', verify, emp)[0] == 403)
+check('NEW-126: a renamed company is not verified', call('PUT', '/api/v1/admin/users/2/verification', {**verify, 'company': 'Khác'}, admin)[0] == 409)
+check('NEW-126: an administrator verifies', call('PUT', '/api/v1/admin/users/2/verification', verify, admin)[0] == 204)
+check('NEW-126: the second time changes nothing', call('PUT', '/api/v1/admin/users/2/verification', verify, admin)[0] == 409)
+c, b = call('GET', '/api/v1/employer/company', token=emp)
+check('NEW-126: the employer sees the badge', c == 200 and b['verified'] is True, (c, b))
+check('NEW-126: a seeker account is not an employer', call('PUT', '/api/v1/admin/users/3/verification', verify, admin)[0] == 404)
+c, b = call('PUT', '/api/v1/employer/company', {'company': 'ACME', 'taxCode': '123'}, emp)
+check('NEW-126: a malformed tax code is refused', c == 400 and code_of(b) == 'company.invalid_tax_code', (c, b))
+# FEAT-27: an out-of-date version changes nothing
+c, b = call('PATCH', '/api/v1/admin/jobs/1', {'title': 'Khác', 'version': 'out-of-date'}, admin)
+check('FEAT-27: a stale edit is refused', c == 409 and code_of(b) == 'admin.stale', (c, b))
+
+# FEAT-09: the logo routes (the upload itself is covered against the real stack in the integration tests)
+check('FEAT-09: a seeker cannot remove a company logo', call('DELETE', '/api/v1/employer/company/logo', token=seeker)[0] == 403)
+check('FEAT-09: an employer removes the logo', call('DELETE', '/api/v1/employer/company/logo', token=emp)[0] == 204)
+check('FEAT-09: an unknown logo key is not found', call('GET', '/api/v1/logos/' + '0' * 32)[0] == 404)
+# FEAT-02: the new applicant routes are employer-only and validate what they take
+check('FEAT-02: a seeker cannot bulk change', call('POST', '/api/v1/employer/applications/status', {'ids': [1], 'status': 'rejected'}, seeker)[0] == 403)
+c, b = call('POST', '/api/v1/employer/applications/status', {'ids': [], 'status': 'rejected'}, emp)
+check('FEAT-02: an empty selection is refused', c == 400 and code_of(b) == 'application.invalid_selection', (c, b))
+check('FEAT-02: a note on an unknown application is not found', call('PUT', '/api/v1/employer/applications/999999/note', {'note': 'x'}, emp)[0] == 404)
+c, b = call('POST', '/api/v1/employer/applications/1/email', {'subject': '', 'message': 'x'}, emp)
+check('FEAT-02: a message needs a subject', c == 400 and code_of(b) == 'application.invalid_message', (c, b))
+# FEAT-24: the language of a person's mails
+check('FEAT-24: a signed-in person stores a language', call('PUT', '/api/v1/me/account/language', {'language': 'en'}, seeker)[0] == 204)
+c, b = call('PUT', '/api/v1/me/account/language', {'language': 'fr'}, seeker)
+check('FEAT-24: only vi and en', c == 400 and code_of(b) == 'account.invalid_language', (c, b))
+check('FEAT-24: a guest cannot', call('PUT', '/api/v1/me/account/language', {'language': 'en'})[0] == 401)
 c, b = call('PATCH', '/api/v1/admin/users/999', {'status': 'active'}, admin)
 check('missing user 404', c == 404, (c, b))
 c, b = call('PATCH', '/api/v1/admin/users/3', {'role': 'admin'}, admin)
@@ -369,11 +433,17 @@ check('rename to taken 409', c == 409, (c, b))
 c, b = call('PUT', '/api/v1/admin/categories/999', {'name': 'Zzz'}, admin)
 check('update missing 404', c == 404, (c, b))
 c, b = call('DELETE', '/api/v1/admin/categories/1', token=admin)
+check('NEW-21: a category with postings is not deleted without a replacement', c == 409 and b.get('code') == 'category.in_use', (c, b))
+c, b = call('DELETE', '/api/v1/admin/categories/1?replacementId=1', token=admin)
+check('NEW-21: a category cannot replace itself', c == 400 and b.get('code') == 'category.replacement_invalid', (c, b))
+c, b = call('DELETE', '/api/v1/admin/categories/1?replacementId=999', token=admin)
+check('NEW-21: an unknown replacement is refused', c == 400 and b.get('code') == 'category.replacement_not_found', (c, b))
+c, b = call('DELETE', f'/api/v1/admin/categories/1?replacementId={cid}', token=admin)
 check('delete category', c == 204, (c, b))
 c, b = call('DELETE', '/api/v1/admin/categories/1', token=admin)
 check('delete category twice 404', c == 404, (c, b))
 c, j = call('GET', '/api/v1/admin/jobs', token=admin)
-check('jobs keep existing, uncategorised', all(x['categoryName'] is None for x in j['items'] if x['id'] == 1), j)
+check('NEW-21: its postings moved to the replacement', [x['categoryName'] for x in j['items'] if x['id'] == 1] == ['Nhân sự & Tuyển dụng'], j)
 
 # ---- inbox + audit trail
 c, _ = call('POST', '/api/v1/contact', {'name': 'Khách', 'email': 'guest@x.test', 'message': 'Xin chào, cần hỗ trợ'})
@@ -624,6 +694,8 @@ c, raw = bodiless('PUT', CV, seeker)
 check('a bodiless upload from a seeker says the file is missing', c == 400 and b'upload.file_required' in raw, (c, raw))
 # the admin checks above deleted the seeded employer, so sign up another one
 boss = {'fullName': 'Nhà Tuyển Dụng Hai', 'email': 'boss2@jobhot.test', 'password': 'Employer#12345', 'role': 'employer', 'company': 'ACME 2', 'acceptTerms': 'true'}  # pragma: allowlist secret (made-up password for the in-memory harness)
+c, b = call('POST', REGISTER, {'fullName': 'Không Tên', 'email': 'noco@jobhot.test', 'password': 'Employer#12345', 'role': 'employer', 'acceptTerms': True})  # pragma: allowlist secret
+check('NEW-53: an employer without a company name is refused', c == 400 and code_of(b) == 'auth.company_required', (c, b))
 c, b = multipart('POST', REGISTER, boss)
 emp = login(boss['email'], boss['password'])
 check('a second employer signs up with multipart and no file', c in (200, 201) and bool(emp), (c, b))
@@ -839,6 +911,158 @@ check('unpublishing removes it', b == [], (c, b))
 # NEW-173: a copy is submitted as an ordinary new posting, so it cannot go in without a closing date of its own
 c, b = call('POST', '/api/v1/employer/jobs', {**new_job, 'deadline': None}, emp)
 check('a posting without a new deadline is refused', c == 400, (c, b))
+
+# FEAT-16: last, because signing up changes the user counts the sections above assert
+call('POST', '/api/v1/auth/register', {'fullName': 'Người Mới', 'email': 'bell@jobhot.test', 'password': 'Bell#123456', 'role': 'user', 'acceptTerms': True})  # pragma: allowlist secret
+bell = login('bell@jobhot.test', 'Bell#123456')
+c, b = call('GET', NOTES, token=bell)
+check('FEAT-16: signing up leaves a welcome', c == 200 and [x['kind'] for x in b['items']] == ['welcome'] and b['unread'] == 1, (c, b))
+other = login('seeker2@jobhot.test', 'Seeker#12345')
+call('POST', NOTES + '/read', {'ids': [b['items'][0]['id']]}, other)
+check('FEAT-16: nobody can mark another person\'s row', call('GET', NOTES, token=bell)[1]['unread'] == 1)
+c, b = call('GET', NOTES + '?pageSize=1', token=other)
+check('FEAT-16: a person sees only their own', c == 200 and b['total'] == 0 and b['pageSize'] == 1, (c, b))
+c, _ = call('POST', NOTES + '/read', {}, bell)
+check('FEAT-16: mark everything read', c == 204 and call('GET', NOTES, token=bell)[1]['unread'] == 0, c)
+
+# ---- SEC-20: an account with no stored consent ----
+call('POST', '/api/v1/auth/register', {'fullName': 'Người Cũ', 'email': 'old@jobhot.test', 'password': 'Old#1234567', 'role': 'user', 'acceptTerms': True})  # pragma: allowlist secret
+call('POST', '/__test/forget-consent?email=old@jobhot.test')
+old = login('old@jobhot.test', 'Old#1234567')  # pragma: allowlist secret
+c, b = call('GET', '/api/v1/me/consent', token=old)
+check('an account without proof is asked', c == 200 and b['required'] is True and b['version'], (c, b))
+c, b = call('PUT', '/api/v1/me/profile', {'fullName': 'An'}, token=old)
+check('... and cannot add personal data before answering', c == 403 and b['code'] == 'legal.consent_required', (c, b))
+c, _ = call('PUT', '/api/v1/me/open-to-work', {'open': True}, token=old)
+check('... nor be listed for employers', c == 403, c)
+c, _ = call('PUT', '/api/v1/me/open-to-work', {'open': False}, token=old)
+check('... but can always opt out', c == 204, c)
+c, _ = call('GET', '/api/v1/me/account/export', token=old)
+check('... and can still download their data', c == 200, c)
+c, b = call('POST', '/api/v1/me/consent', {'version': '2000-01-01'}, token=old)
+check('agreeing to another version is refused', c == 409, (c, b))
+version = call('GET', '/api/v1/me/consent', token=old)[1]['version']
+c, _ = call('POST', '/api/v1/me/consent', {'version': version}, token=old)
+check('agreeing lifts the block', c == 204 and call('GET', '/api/v1/me/consent', token=old)[1]['required'] is False and call('PUT', '/api/v1/me/open-to-work', {'open': True}, token=old)[0] == 204, c)
+call('PUT', '/api/v1/me/open-to-work', {'open': False}, token=old)
+# BUG-12 and BUG-22
+c, b = call('GET', '/api/v1/lookups/job-options')
+check('BUG-12: the job options are served', c == 200 and 'Thực tập' in b['workTypes'], (c, b))
+keeper = login('seeker2@jobhot.test', 'Seeker#12345')
+c, b = call('PUT', '/api/v1/me/profile', {'fullName': 'Seeker Two', 'email': 'moved@jobhot.test'}, keeper)
+check('BUG-22: the profile form cannot change the e-mail', c == 409 and b['code'] == 'profile.email_needs_confirmation' and login('seeker2@jobhot.test', 'Seeker#12345') is not None, (c, b))
+
+# ---- NEW-31: whoever applied is told when the posting closes, and keeps the application (last: it closes and deletes postings)
+call('POST', '/api/v1/auth/register', {'fullName': 'Người Chờ', 'email': 'waiting@jobhot.test', 'password': 'Wait#123456', 'role': 'user', 'acceptTerms': True})  # pragma: allowlist secret
+waiting = login('waiting@jobhot.test', 'Wait#123456')  # pragma: allowlist secret
+waiting_id = next(u['id'] for u in call('GET', '/api/v1/admin/users?search=waiting%40jobhot.test', token=admin)[1]['items'])
+told = lambda: [(x['subject'], x['refId']) for x in call('GET', NOTES, token=waiting)[1]['items'] if x['kind'] == 'job.closed']
+
+
+def applied(title, owner=2):
+    _, job_id = call('POST', f'/__test/job?title={title}&level=Junior&employerId={owner}')
+    _, application_id = call('POST', f'/__test/applicant?jobId={job_id}&userId={waiting_id}')
+    return job_id, application_id
+
+
+closed_job, closed_app = applied('ToClose')
+check('NEW-31: nothing is said while the posting is open', told() == [], told())
+c, _ = call('PATCH', f'/api/v1/admin/jobs/{closed_job}', {'status': 'closed'}, admin)
+check('NEW-31: closing tells the applicant', c == 204 and told() == [('ToClose', closed_app)], (c, told()))
+c, _ = call('DELETE', f'/api/v1/admin/jobs/{closed_job}', token=admin)
+check('NEW-31: deleting it afterwards does not tell them twice', c == 204 and told() == [('ToClose', closed_app)], (c, told()))
+gone_job, gone_app = applied('ToDelete')
+c, _ = call('DELETE', f'/api/v1/admin/jobs/{gone_job}', token=admin)
+check('NEW-31: deleting tells the applicant', c == 204 and ('ToDelete', gone_app) in told(), (c, told()))
+c, _ = call('GET', f'/api/v1/jobs/{gone_job}')
+check('NEW-31: the deleted posting is gone for the public', c == 404, c)
+rejected_job, rejected_app = applied('ToReject')
+call('PATCH', f'/api/v1/admin/jobs/{rejected_job}', {'status': 'pending'}, admin)
+c, _ = call('POST', f'/api/v1/admin/jobs/{rejected_job}/reject', {'reason': 'x'}, admin)
+check('NEW-31: rejecting a posting with applicants tells them', c == 204 and ('ToReject', rejected_app) in told(), (c, told()))
+call('POST', '/api/v1/auth/register', {'fullName': 'Chủ Tin', 'email': 'owner31@jobhot.test', 'password': 'Own#1234567', 'role': 'employer', 'company': 'Owner Co', 'acceptTerms': True})  # pragma: allowlist secret
+owner_id = call('GET', '/api/v1/admin/users?search=owner31%40jobhot.test', token=admin)[1]['items'][0]['id']
+orphan_job, orphan_app = applied('ToOrphan', owner_id)
+c, _ = call('DELETE', f'/api/v1/admin/users/{owner_id}', token=admin)
+check('NEW-31: removing the employer tells the applicants of their open postings', c == 204 and ('ToOrphan', orphan_app) in told(), (c, told()))
+
+# ---- NEW-236: a deleted posting keeps its history readable; a deadline closure is announced
+thread = f'/api/v1/messages/{gone_app}'
+c, b = call('GET', thread, token=waiting)
+check('NEW-236: the thread of a deleted posting is still readable', c == 200 and len(b) > 0, (c, b))
+c, b = call('POST', thread, {'body': 'Còn tuyển không ạ?'}, waiting)
+check('NEW-236: and takes no new message', c == 409 and b['code'] == 'message.posting_removed', (c, b))
+expired_job, expired_app = applied('ToExpire&deadline=2020-01-01')
+check('NEW-236: nothing is said before the maintenance run', ('ToExpire', expired_app) not in told(), told())
+c, b = call('POST', '/__test/cli', ['maintenance', 'run'])
+check('NEW-236: the maintenance run closes it and tells the applicant', b['code'] == 0 and ('ToExpire', expired_app) in told(), (b, told()))
+call('POST', '/__test/cli', ['maintenance', 'run'])
+check('NEW-236: a second run does not tell them twice', told().count(('ToExpire', expired_app)) == 1, told())
+
+# ---- NEW-107: the server says whether a posting is open, and open counts leave out the ones past their deadline
+def overview():
+    stats = call('GET', '/api/v1/admin/stats', token=admin)[1]
+    return stats['openJobs'], stats['activeJobs']
+
+
+before = overview()
+open_id = call('POST', '/__test/job?title=Open107&level=Junior&deadline=2099-01-01')[1]
+open_now = overview()
+check('NEW-107: an open posting counts', tuple(x - y for x, y in zip(open_now, before)) == (1, 1), (before, open_now))
+late_id = call('POST', '/__test/job?title=Late107&level=Junior&deadline=2020-01-01')[1]
+after = overview()
+check('NEW-107: a posting past its deadline is active but not open', tuple(x - y for x, y in zip(after, open_now)) == (0, 1), (open_now, after))
+c, b = call('GET', f'/api/v1/jobs/{open_id}')
+check('NEW-107: isOpen is true before the deadline', c == 200 and b['job']['isOpen'] is True, (c, b))
+late = next(j for j in call('GET', '/api/v1/admin/jobs?search=Late107', token=admin)[1]['items'] if j['id'] == late_id)
+check('NEW-107: the admin list still shows the late posting as active', late['status'] == 'active', late)
+
+# ---- NEW-108: the public list is capped, carries no long text and can be walked by cursor
+for k in range(60):
+    call('POST', f'/__test/job?title=Scale{k}&level=Junior&deadline=2099-01-01')
+c, first = call('GET', '/api/v1/jobs?pageSize=100000')
+check('NEW-108: one request never returns more than 50 rows', c == 200 and len(first['items']) == 50 and first['pageSize'] == 50 and first['total'] > 50, (c, first.get('pageSize'), len(first.get('items', []))))
+long_text = {'description', 'requirements', 'benefits', 'responsibilities', 'companyInfo'}
+check('NEW-108: list rows carry no long text', not (long_text & set(first['items'][0])), sorted(first['items'][0]))
+walked = [j['id'] for j in first['items']]
+cursor = first['nextCursor']
+while cursor:
+    page = call('GET', f'/api/v1/jobs?pageSize=50&cursor={cursor}')[1]
+    walked += [j['id'] for j in page['items']]
+    cursor = page['nextCursor']
+check('NEW-108: walking the cursor reads every job once', len(walked) == len(set(walked)) == first['total'], (len(walked), len(set(walked)), first['total']))
+for bad in ('abc', '1_2_3', '_0'):
+    c, b = call('GET', f'/api/v1/jobs?cursor={bad}')
+    check(f'NEW-108: a malformed cursor ({bad}) is a 400', c == 400 and b['code'] == 'job.invalid_cursor', (c, b))
+
+# ---- BUG-16: the server counts the days, from the Vietnamese calendar
+today = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=7)).date()
+for offset, expected in ((0, 1), (2, 3)):
+    last = (today + datetime.timedelta(days=offset)).isoformat()
+    jid = call('POST', f'/__test/job?title=Days{offset}&level=Junior&deadline={last}')[1]
+    c, b = call('GET', f'/api/v1/jobs/{jid}')
+    check(f'BUG-16: a deadline {offset} days ahead leaves {expected}', c == 200 and b['job']['daysLeft'] == expected and b['job']['deadline'] == last, (c, b))
+
+# ---- BUG-36: one submission id is one vote; the address plays no part
+def votes():
+    return call('GET', '/api/v1/admin/ratings/summary', token=admin)[1]['count']
+
+
+key = '11111111-1111-4111-8111-111111111111'
+start = votes()
+c, _ = call('POST', '/api/v1/ratings', {'rating': 5, 'comment': 'BUG36 đầu', 'submissionId': key})
+check('BUG-36: the first send is a new vote (201)', c == 201 and votes() == start + 1, (c, votes() - start))
+c, _ = call('POST', '/api/v1/ratings', {'rating': 5, 'comment': 'BUG36 đầu', 'submissionId': key})
+check('BUG-36: the same send again adds nothing (204)', c == 204 and votes() == start + 1, (c, votes() - start))
+row = next(r for r in call('GET', '/api/v1/admin/ratings?pageSize=100', token=admin)[1]['items'] if r['comment'] == 'BUG36 đầu')
+call('PUT', '/api/v1/admin/ratings/%d/publication' % row['id'], {'published': True}, token=admin)
+c, _ = call('POST', '/api/v1/ratings', {'rating': 4, 'comment': 'BUG36 sau', 'submissionId': key.upper()})
+after = next(r for r in call('GET', '/api/v1/admin/ratings?pageSize=100', token=admin)[1]['items'] if r['id'] == row['id'])
+check('BUG-36: a changed send replaces the vote and takes it off the public page', c == 204 and votes() == start + 1 and after['rating'] == 4 and after['comment'] == 'BUG36 sau' and after['published'] is False, (c, after))
+c, _ = call('POST', '/api/v1/ratings', {'rating': 4, 'comment': 'BUG36 sau', 'submissionId': '22222222-2222-4222-8222-222222222222'})
+check('BUG-36: another browser on the same address is another vote', c == 201 and votes() == start + 2, (c, votes() - start))
+c, b = call('POST', '/api/v1/ratings', {'rating': 4, 'submissionId': 'not-an-id'})
+check('BUG-36: a malformed id is a 400', c == 400 and b['code'] == 'rating.invalid_submission', (c, b))
 
 print(f'\n{n - len(fails)}/{n} passed')
 if fails:

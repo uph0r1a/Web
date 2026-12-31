@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Building2 } from 'lucide-react';
@@ -28,7 +29,7 @@ const Directory = () => {
         <>
             <div className="max-w-md">
                 <label htmlFor="company-filter" className="sr-only">
-                    Tìm công ty
+                    {i18n.t('Tìm công ty')}
                 </label>
                 <DenseInput
                     id="company-filter"
@@ -38,7 +39,7 @@ const Directory = () => {
                         setQuery(event.target.value);
                         setPage(1);
                     }}
-                    placeholder="Tìm công ty"
+                    placeholder={i18n.t('Tìm công ty')}
                     className="h-12 text-base"
                 />
             </div>
@@ -47,14 +48,14 @@ const Directory = () => {
                 {list.error && !list.data ? (
                     <ErrorState message={list.error} onRetry={list.reload} />
                 ) : !list.data ? (
-                    <div className="space-y-4" role="status" aria-label="Đang tải công ty">
+                    <div className="space-y-4" role="status" aria-label={i18n.t('Đang tải công ty')}>
                         {[0, 1, 2, 3].map((key) => (
                             <Skeleton key={key} className="h-16" />
                         ))}
                     </div>
                 ) : list.data.total === 0 ? (
-                    <EmptyState icon={Building2} title={term ? 'Không tìm thấy công ty' : 'Chưa có công ty nào'}>
-                        {term ? 'Thử một từ khoá khác.' : 'Công ty sẽ xuất hiện khi có tin tuyển dụng.'}
+                    <EmptyState icon={Building2} title={term ? i18n.t('Không tìm thấy công ty') : i18n.t('Chưa có công ty nào')}>
+                        {term ? i18n.t('Thử một từ khoá khác.') : i18n.t('Công ty sẽ xuất hiện khi có tin tuyển dụng.')}
                     </EmptyState>
                 ) : (
                     <>
@@ -76,27 +77,27 @@ const Following = () => {
     if (!followed.data) return <Skeleton className="h-40" />;
     if (followed.data.length === 0)
         return (
-            <EmptyState icon={Building2} title="Bạn chưa theo dõi công ty nào">
-                Mở trang của một công ty và bấm “Theo dõi”.
+            <EmptyState icon={Building2} title={i18n.t('Bạn chưa theo dõi công ty nào')}>
+                {i18n.t('Mở trang của một công ty và bấm “Theo dõi”.')}
             </EmptyState>
         );
 
     return (
         <div className="grid items-start gap-8 lg:grid-cols-2">
             <section className="min-w-0">
-                <h2 className="text-2xl">Công ty đang theo dõi</h2>
+                <h2 className="text-2xl">{i18n.t('Công ty đang theo dõi')}</h2>
                 <CompanyRows companies={followed.data} />
             </section>
             <section className="min-w-0">
-                <h2 className="mb-4 text-2xl">Việc đang tuyển</h2>
-                <CompanyJobs path="/me/followed-companies/jobs" page={page} onPage={setPage} empty="Các công ty bạn theo dõi hiện chưa có tin đang tuyển." />
+                <h2 className="mb-4 text-2xl">{i18n.t('Việc đang tuyển')}</h2>
+                <CompanyJobs path="/me/followed-companies/jobs" page={page} onPage={setPage} empty={i18n.t('Các công ty bạn theo dõi hiện chưa có tin đang tuyển.')} />
             </section>
         </div>
     );
 };
 
 const Companies = () => {
-    useDocumentTitle('Công ty');
+    useDocumentTitle(i18n.t('Công ty'));
     const { isLoggedIn, role } = useSession();
     const [params, setParams] = useSearchParams();
     const seeker = isLoggedIn && role === 'user';
@@ -104,18 +105,18 @@ const Companies = () => {
 
     return (
         <div className="mx-auto max-w-page px-page pb-16 pt-6 md:pt-10">
-            <h1 className="text-4xl md:text-5xl">Công ty</h1>
-            <p className="mt-3 max-w-xl text-base text-muted">Các nhà tuyển dụng đang có tin tuyển dụng trên JobHot.</p>
+            <h1 className="text-4xl md:text-5xl">{i18n.t('Công ty')}</h1>
+            <p className="mt-3 max-w-xl text-base text-muted">{i18n.t('Các nhà tuyển dụng đang có tin tuyển dụng trên JobHot.')}</p>
 
             {seeker && (
                 <div className="mt-6">
                     <FilterPills
-                        label="Chế độ xem"
+                        label={i18n.t('Chế độ xem')}
                         value={view}
                         onChange={(value) => setParams(value === 'following' ? { view: 'following' } : {}, { replace: true })}
                         options={[
-                            { value: 'all', label: 'Tất cả' },
-                            { value: 'following', label: 'Đang theo dõi' },
+                            { value: 'all', label: i18n.t('Tất cả') },
+                            { value: 'following', label: i18n.t('Đang theo dõi') },
                         ]}
                     />
                 </div>

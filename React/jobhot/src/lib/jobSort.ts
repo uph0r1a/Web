@@ -1,10 +1,26 @@
+import i18n from '../i18n';
 import type { Job } from '../types/api';
 
 /** The result orders of the job search (UI-08). The URL holds the key; no key means the server's order (sponsored first, then newest). */
 export const SORTS = [
-    { key: '', label: 'Mới nhất' },
-    { key: 'deadline', label: 'Sắp hết hạn' },
-    { key: 'salary', label: 'Lương cao nhất' },
+    {
+        key: '',
+        get label() {
+            return i18n.t('Mới nhất');
+        },
+    },
+    {
+        key: 'deadline',
+        get label() {
+            return i18n.t('Sắp hết hạn');
+        },
+    },
+    {
+        key: 'salary',
+        get label() {
+            return i18n.t('Lương cao nhất');
+        },
+    },
 ] as const;
 
 export type SortKey = (typeof SORTS)[number]['key'];

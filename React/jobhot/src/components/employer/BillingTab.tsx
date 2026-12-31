@@ -1,3 +1,4 @@
+import i18n from '../../i18n';
 import { useEffect, useRef, useState } from 'react';
 import { useRest } from '../../hooks/useRest';
 import { rest } from '../../lib/api';
@@ -55,7 +56,7 @@ const BillingTab = ({ returned }: { returned: string | null }) => {
     if (!data) {
         if (error) return <ErrorState message={error} onRetry={reload} />;
         return (
-            <div className="space-y-4" role="status" aria-label="Đang tải gói tuyển dụng">
+            <div className="space-y-4" role="status" aria-label={i18n.t('Đang tải gói tuyển dụng')}>
                 <Skeleton className="h-20" />
                 <Skeleton className="h-72" />
             </div>
@@ -74,7 +75,7 @@ const BillingTab = ({ returned }: { returned: string | null }) => {
         const result = await rest('/billing/purchase', { schema: schemas.checkout, method: 'POST', body: { plan: plan.name, months } satisfies PurchaseInput });
         if (result.ok && result.data?.url) return window.location.assign(result.data.url);
         setBusy(false);
-        setFailure(result.message || 'Không mở được trang thanh toán. Vui lòng thử lại.');
+        setFailure(result.message || i18n.t('Không mở được trang thanh toán. Vui lòng thử lại.'));
     };
 
     const feature = async (job: Job) => {
@@ -82,37 +83,41 @@ const BillingTab = ({ returned }: { returned: string | null }) => {
         setFailure('');
         const result = await rest('/billing/feature', { method: 'POST', body: { job: job.id } satisfies FeatureInput });
         setBusy(false);
-        if (!result.ok) return setFailure(result.message || 'Không thể làm nổi bật tin này.');
+        if (!result.ok) return setFailure(result.message || i18n.t('Không thể làm nổi bật tin này.'));
         setSelection(null);
-        setDone(`Tin “${job.title}” đã được làm nổi bật.`);
+        setDone(i18n.t('Tin “{{title}}” đã được làm nổi bật.', { title: job.title }));
         reload();
     };
 
     return (
         <div className="max-w-5xl space-y-8">
-            {returned === 'cancel' && <Notice tone="info">Đã hủy thanh toán. Gói của bạn không thay đổi.</Notice>}
+            {returned === 'cancel' && <Notice tone="info">{i18n.t('Đã hủy thanh toán. Gói của bạn không thay đổi.')}</Notice>}
             {returned === 'return' &&
                 (data.expires ? (
-                    <Notice tone="success">Thanh toán đã được xác minh. Gói của bạn đang hoạt động.</Notice>
+                    <Notice tone="success">{i18n.t('Thanh toán đã được xác minh. Gói của bạn đang hoạt động.')}</Notice>
                 ) : (
-                    <Notice tone="info">Đang chờ xác nhận thanh toán. Vui lòng xem lại lịch sử sau ít phút.</Notice>
+                    <Notice tone="info">{i18n.t('Đang chờ xác nhận thanh toán. Vui lòng xem lại lịch sử sau ít phút.')}</Notice>
                 ))}
             {done && <Notice tone="success">{done}</Notice>}
             {error && <Notice>{error}</Notice>}
-            {!data.ready && <Notice tone="warn">Thanh toán chưa được cấu hình nên hiện chưa thể mua gói.</Notice>}
+            {!data.ready && <Notice tone="warn">{i18n.t('Thanh toán chưa được cấu hình nên hiện chưa thể mua gói.')}</Notice>}
 
             <section aria-labelledby="billing-plans">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                     <div>
                         <h2 id="billing-plans" className="text-2xl">
-                            Gói tuyển dụng
+                            {i18n.t('Gói tuyển dụng')}
                         </h2>
-                        <p className="text-sm text-muted">{data.expires ? `Gói ${data.plan} đến ${formatDate(data.expires)} · còn ${data.left} lượt nổi bật` : 'Bạn đang dùng gói Free.'}</p>
+                        <p className="text-sm text-muted">
+                            {data.expires
+                                ? i18n.t('Gói {{plan}} đến {{value}} · còn {{left}} lượt nổi bật', { plan: data.plan, value: formatDate(data.expires), left: data.left })
+                                : i18n.t('Bạn đang dùng gói Free.')}
+                        </p>
                     </div>
-                    <div role="group" aria-label="Kỳ thanh toán" className="flex gap-2">
+                    <div role="group" aria-label={i18n.t('Kỳ thanh toán')} className="flex gap-2">
                         {([1, 12] as const).map((value) => (
                             <Button key={value} variant={months === value ? 'primary' : 'soft'} aria-pressed={months === value} onClick={() => setMonths(value)}>
-                                {value === 1 ? 'Theo tháng' : 'Theo năm (giảm 20%)'}
+                                {value === 1 ? i18n.t('Theo tháng') : i18n.t('Theo năm (giảm 20%)')}
                             </Button>
                         ))}
                     </div>
@@ -126,17 +131,20 @@ const BillingTab = ({ returned }: { returned: string | null }) => {
                                 <p className="text-sm text-muted">{plan.description}</p>
                                 <p className="text-2xl font-bold">
                                     {money(quote(plan.price, months))}
-                                    <span className="text-sm font-normal text-muted"> / {months === 1 ? 'tháng' : 'năm'}</span>
+                                    <span className="text-sm font-normal text-muted"> / {months === 1 ? i18n.t('tháng') : i18n.t('năm')}</span>
                                 </p>
                                 <p className="grow text-sm">
                                     {plan.price === 0
-                                        ? 'Đăng tin thường, hồ sơ công ty và quản lý ứng viên.'
-                                        : `${plan.credits * months} lượt nổi bật, mỗi lượt tối đa ${plan.days} ngày, lên đầu kết quả tìm kiếm kèm nhãn tài trợ.`}
+                                        ? i18n.t('Đăng tin thường, hồ sơ công ty và quản lý ứng viên.')
+                                        : i18n.t('{{value}} lượt nổi bật, mỗi lượt tối đa {{days}} ngày, lên đầu kết quả tìm kiếm kèm nhãn tài trợ.', {
+                                              value: plan.credits * months,
+                                              days: plan.days,
+                                          })}
                                 </p>
-                                {current && <Chip tone="ember">Gói hiện tại</Chip>}
+                                {current && <Chip tone="ember">{i18n.t('Gói hiện tại')}</Chip>}
                                 {!current && plan.price > 0 && (
                                     <Button block disabled={!data.ready || !!data.expires} onClick={() => setSelection({ plan })}>
-                                        {data.expires ? 'Mua được khi gói hiện tại hết hạn' : `Mua gói ${plan.name}`}
+                                        {data.expires ? i18n.t('Mua được khi gói hiện tại hết hạn') : i18n.t('Mua gói {{name}}', { name: plan.name })}
                                     </Button>
                                 )}
                             </li>
@@ -147,9 +155,9 @@ const BillingTab = ({ returned }: { returned: string | null }) => {
 
             <section aria-labelledby="billing-jobs" className={card}>
                 <h2 id="billing-jobs" className="text-2xl">
-                    Tin nổi bật
+                    {i18n.t('Tin nổi bật')}
                 </h2>
-                {data.jobs.length === 0 && <p className="mt-2 text-sm text-muted">Chưa có tin đang tuyển. Hãy đăng tin trước.</p>}
+                {data.jobs.length === 0 && <p className="mt-2 text-sm text-muted">{i18n.t('Chưa có tin đang tuyển. Hãy đăng tin trước.')}</p>}
                 <ul className="divide-y divide-line">
                     {data.jobs.map((job) => (
                         <li key={job.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
@@ -158,10 +166,17 @@ const BillingTab = ({ returned }: { returned: string | null }) => {
                                 <p className="text-sm text-muted">{job.location}</p>
                             </div>
                             {job.until ? (
-                                <Chip tone="ember">Nổi bật đến {formatDate(job.until)}</Chip>
+                                <Chip tone="ember">
+                                    {i18n.t('Nổi bật đến')} {formatDate(job.until)}
+                                </Chip>
                             ) : (
-                                <Button variant="secondary" disabled={!data.expires || data.left < 1} aria-label={`Làm nổi bật: ${job.title}`} onClick={() => setSelection({ job })}>
-                                    Làm nổi bật
+                                <Button
+                                    variant="secondary"
+                                    disabled={!data.expires || data.left < 1}
+                                    aria-label={i18n.t('Làm nổi bật: {{title}}', { title: job.title })}
+                                    onClick={() => setSelection({ job })}
+                                >
+                                    {i18n.t('Làm nổi bật')}
                                 </Button>
                             )}
                         </li>
@@ -171,22 +186,26 @@ const BillingTab = ({ returned }: { returned: string | null }) => {
 
             <section aria-labelledby="billing-history" className={card}>
                 <h2 id="billing-history" className="text-2xl">
-                    Lịch sử thanh toán
+                    {i18n.t('Lịch sử thanh toán')}
                 </h2>
-                {data.history.length === 0 && <p className="mt-2 text-sm text-muted">Chưa có giao dịch nào.</p>}
+                {data.history.length === 0 && <p className="mt-2 text-sm text-muted">{i18n.t('Chưa có giao dịch nào.')}</p>}
                 <ul className="divide-y divide-line">
                     {data.history.map((receipt) => (
                         <li key={receipt.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
                             <div>
                                 <p className="font-bold">
-                                    {receipt.plan} · {receipt.months * 30} ngày
+                                    {receipt.plan} · {receipt.months * 30} {i18n.t('ngày')}
                                 </p>
                                 <p className="text-sm text-muted">
                                     {formatDate(receipt.paidAt)} · {money(receipt.amount)}
                                 </p>
                             </div>
-                            <Button variant="ghost" aria-label={`Biên nhận ${receipt.plan} ngày ${formatDate(receipt.paidAt)}`} onClick={() => setSelection({ receipt })}>
-                                Biên nhận
+                            <Button
+                                variant="ghost"
+                                aria-label={i18n.t('Biên nhận {{plan}} ngày {{value}}', { plan: receipt.plan, value: formatDate(receipt.paidAt) })}
+                                onClick={() => setSelection({ receipt })}
+                            >
+                                {i18n.t('Biên nhận')}
                             </Button>
                         </li>
                     ))}
@@ -195,52 +214,55 @@ const BillingTab = ({ returned }: { returned: string | null }) => {
 
             <section aria-labelledby="billing-faq">
                 <h2 id="billing-faq" className="mb-3 text-2xl">
-                    Câu hỏi thường gặp
+                    {i18n.t('Câu hỏi thường gặp')}
                 </h2>
                 {FAQ.map(([question, answer]) => (
                     <details key={question} className="border-b border-line py-1">
-                        <summary className="flex min-h-11 cursor-pointer items-center font-bold focus-ring">{question}</summary>
-                        <p className="pb-3 text-sm text-muted">{answer}</p>
+                        <summary className="flex min-h-11 cursor-pointer items-center font-bold focus-ring">{i18n.t(question)}</summary>
+                        <p className="pb-3 text-sm text-muted">{i18n.t(answer)}</p>
                     </details>
                 ))}
             </section>
 
             {selection && 'plan' in selection && (
-                <Dialog title={`Mua gói ${selection.plan.name}`} onClose={close}>
+                <Dialog title={i18n.t('Mua gói {{name}}', { name: selection.plan.name })} onClose={close}>
                     <p>
-                        {months * 30} ngày · {selection.plan.credits * months} lượt nổi bật · tổng <strong>{money(quote(selection.plan.price, months))}</strong>. Thanh toán một lần, không tự gia hạn.
+                        {months * 30} {i18n.t('ngày ·')} {selection.plan.credits * months} {i18n.t('lượt nổi bật · tổng')} <strong>{money(quote(selection.plan.price, months))}</strong>
+                        {i18n.t('. Thanh toán một lần, không tự gia hạn.')}
                     </p>
                     {failure && <Notice className="mt-4">{failure}</Notice>}
                     <Button block className="mt-5" loading={busy} onClick={() => void buy(selection.plan)}>
-                        Tiếp tục tới Stripe
+                        {i18n.t('Tiếp tục tới Stripe')}
                     </Button>
                 </Dialog>
             )}
             {selection && 'job' in selection && (
-                <Dialog title="Làm nổi bật tin" onClose={close}>
-                    <p>“{selection.job.title}”: dùng 1 lượt, không hoàn lại. Thời gian nổi bật không vượt quá ngày gói hết hạn.</p>
+                <Dialog title={i18n.t('Làm nổi bật tin')} onClose={close}>
+                    <p>{i18n.t('“{{title}}”: dùng 1 lượt, không hoàn lại. Thời gian nổi bật không vượt quá ngày gói hết hạn.', { title: selection.job.title })}</p>
                     {failure && <Notice className="mt-4">{failure}</Notice>}
                     <Button block className="mt-5" loading={busy} onClick={() => void feature(selection.job)}>
-                        Dùng 1 lượt
+                        {i18n.t('Dùng 1 lượt')}
                     </Button>
                 </Dialog>
             )}
             {selection && 'receipt' in selection && (
-                <Dialog title="Biên nhận JobHot" onClose={close}>
+                <Dialog title={i18n.t('Biên nhận JobHot')} onClose={close}>
                     <dl data-receipt className="space-y-1 break-words">
-                        <dt className="sr-only">Công ty</dt>
+                        <dt className="sr-only">{i18n.t('Công ty')}</dt>
                         <dd className="font-bold">{data.company}</dd>
-                        <dt className="sr-only">Gói</dt>
+                        <dt className="sr-only">{i18n.t('Gói')}</dt>
                         <dd>
-                            {selection.receipt.plan} · {selection.receipt.months * 30} ngày · {money(selection.receipt.amount)}
+                            {selection.receipt.plan} · {selection.receipt.months * 30} {i18n.t('ngày ·')} {money(selection.receipt.amount)}
                         </dd>
-                        <dt className="sr-only">Ngày thanh toán</dt>
-                        <dd>Đã thanh toán qua Stripe ngày {formatDate(selection.receipt.paidAt)}</dd>
-                        <dt className="sr-only">Mã giao dịch</dt>
+                        <dt className="sr-only">{i18n.t('Ngày thanh toán')}</dt>
+                        <dd>
+                            {i18n.t('Đã thanh toán qua Stripe ngày')} {formatDate(selection.receipt.paidAt)}
+                        </dd>
+                        <dt className="sr-only">{i18n.t('Mã giao dịch')}</dt>
                         <dd className="text-sm text-muted">{selection.receipt.id}</dd>
                     </dl>
                     <Button block variant="secondary" className="mt-5 print:hidden" onClick={() => window.print()}>
-                        In hoặc lưu PDF
+                        {i18n.t('In hoặc lưu PDF')}
                     </Button>
                 </Dialog>
             )}

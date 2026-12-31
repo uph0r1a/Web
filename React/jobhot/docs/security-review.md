@@ -38,3 +38,11 @@ None. (A line goes here for each NuGet advisory that was read and accepted, with
 ## How this was checked (2026-12-15, row 7, 10 and 13 updated 2026-12-20)
 
 `npm audit` (0 vulnerabilities); `bash scripts/secret-scan.sh` (0 new findings); `npx vitest run` (security tests: `no-raw-sql`, `no-important`, `check-csp`, `JobDetail`); reading `AccessTokenIssuer`, `SecurityHeaders`, `CorsSetup`, `ExceptionHandling`, `RateLimiting`, the services' validation, `EfJobRepository` search; greps for HTML sinks, storage use, raw SQL and logging. Not run: the .NET build and tests, the real-stack items in `TEST.md`.
+
+**2026-12-27 (NEW-126/127):** new route `PUT /api/v1/admin/users/{id}/verification` (active administrator only, audited, 409 when nothing changes). No self-verification; tax code and e-mail domain are unproven evidence. Screening routes to a human and rejects nothing. Open: `SEC-31`. The real API was not built or probed.
+
+**2026-12-27 (FEAT-09/27):** logo upload is employer-only, type detected from the bytes (SVG refused), size-capped, random key; `GET /api/v1/logos/{key}` is public on purpose. Administrator edits carry an optional row version (409 when stale). The real API was not built or probed.
+
+**2026-12-27 (FEAT-02, NEW-228):** notes, bulk change and candidate e-mail are employer-only and scoped to their own postings; subject refuses control characters, body is HTML-encoded, 30 mails an hour per IP (not per account). A withdrawn application exposes no CV. The real API was not built or probed.
+
+**2026-12-28 (FEAT-24):** `PUT /api/v1/me/account/language` is signed-in only and accepts `vi` or `en`. Without a stored choice, the `Accept-Language` header counts only for anonymous requests or unknown addresses, so one user cannot set another’s mail language. The real API was not built or probed.

@@ -3,11 +3,15 @@ import type { ReactNode, TdHTMLAttributes } from 'react';
 import { cx } from '../../lib/format';
 
 /** `stack`: when the table has less than 48rem of room, each row becomes a card and the header row is kept for screen readers only. */
-export const TableWrap = ({ children, stack }: { children: ReactNode; stack?: boolean }) => (
-    <div className={cx('overflow-x-auto rounded-card border border-line bg-surface', stack && '@container')}>
+/** `sticky`: the table scrolls inside its own box and the header row stays at the top of it. */
+export const TableWrap = ({ children, stack, sticky }: { children: ReactNode; stack?: boolean; sticky?: boolean }) => (
+    <div className={cx('overflow-x-auto rounded-card border border-line bg-surface', stack && '@container', sticky && STICKY)}>
         <table className={cx('w-full border-collapse text-left text-sm', stack && STACK)}>{children}</table>
     </div>
 );
+
+// Separate borders, so the header's bottom line travels with the cell when it sticks.
+const STICKY = 'max-h-[70vh] overflow-y-auto [&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-10 [&_table]:border-separate [&_table]:border-spacing-0';
 
 const STACK =
     '@3xl:[&_tr:not(:last-child)_td:last-child]:border-b @3xl:[&_tr:last-child_td]:border-b-0 @max-3xl:block @max-3xl:[&_tbody]:block @max-3xl:[&_thead]:sr-only @max-3xl:[&_tr]:block @max-3xl:[&_tr]:border-b @max-3xl:[&_tr]:border-line @max-3xl:[&_tr]:py-2 @max-3xl:[&_td]:block @max-3xl:[&_td]:border-b-0 @max-3xl:[&_td]:py-1.5';

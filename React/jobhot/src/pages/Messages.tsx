@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 import { useSearchParams } from 'react-router-dom';
 import Inbox, { type RequestInbox } from '../components/messages/Inbox';
 import useDocumentTitle from '../hooks/useDocumentTitle';
@@ -10,7 +11,7 @@ const request: RequestInbox = async <T,>(path: string, body?: object, schema?: z
     return result.data as T;
 };
 export default function Messages() {
-    useDocumentTitle('Tin nhắn');
+    useDocumentTitle(i18n.t('Tin nhắn'));
     const [params] = useSearchParams();
     const session = useSession();
     return <Inbox key={session.email} request={request} initial={Number(params.get('application')) || undefined} />;

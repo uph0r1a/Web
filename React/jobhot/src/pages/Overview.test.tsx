@@ -7,10 +7,14 @@ import { mockFetch, paged, problem } from '../test/fetchMock';
 import Overview from './Overview';
 
 const application = (id: number, status: string, appliedAt: string) => ({
+    closed: false,
     id,
     jobId: id + 100,
     status,
     appliedAt,
+    history: [],
+    unread: false,
+    canMessage: true,
     title: `Vị trí ${id}`,
     company: 'Công ty A',
     location: 'Hà Nội',
@@ -22,7 +26,7 @@ const routes = (over: Record<string, { status?: number; body?: unknown }> = {}) 
     'GET /api/v1/me/profile': { body: profileDto({ fullName: 'An', email: 'an@example.com', position: 'Kế toán', cvName: 'cv-an.pdf' }) },
     'GET /api/v1/me/applications': paged([application(1, 'new', '2026-12-01T00:00:00'), application(2, 'interview', '2026-12-20T00:00:00')]),
     'GET /api/v1/me/saved-jobs': paged([savedJobDto({ jobId: 7, title: 'Sắp hết hạn', deadline: '2026-12-25' }), savedJobDto({ jobId: 8, title: 'Còn lâu', deadline: '2027-03-01' })]),
-    'GET /api/v1/messages': paged([{ id: 1, jobId: 101, title: 'Vị trí 1', name: 'HR', company: 'Công ty A', preview: null, lastAt: null, unread: 3 }]),
+    'GET /api/v1/messages': paged([{ id: 1, jobId: 101, title: 'Vị trí 1', name: 'HR', company: 'Công ty A', preview: null, lastAt: null, unread: 3, readOnly: false }]),
     ...over,
 });
 

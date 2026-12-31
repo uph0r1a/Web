@@ -238,6 +238,26 @@ public sealed class AdminServiceTests
     }
 
     [Fact]
+    public async Task A_stale_edit_is_a_conflict_and_writes_no_audit_entry()
+    {
+        _repo.Outcome = AdminOutcome.Stale;
+        var none = CancellationToken.None;
+
+        var errors = new[]
+        {
+            (await _service.UpdateUserAsync(Actor, 9, new UpdateUserCommand("Lan", null, null, null, "v0"), none)).Error,
+            (await _service.UpdateJobAsync(Actor, 9, new UpdateAdminJobCommand("closed", null, null, null, null, "v0"), none)).Error,
+            (await _service.ApproveJobAsync(Actor, 9, none, "v0")).Error,
+            (await _service.RejectJobAsync(Actor, 9, "Thiếu lương", none, "v0")).Error,
+            (await _service.ReopenJobAsync(Actor, 9, none, "v0")).Error,
+            (await _service.UpdateCategoryAsync(Actor, 9, new CategoryCommand("Y tế", null, "v0"), none)).Error,
+        };
+
+        Assert.All(errors, e => Assert.Equal("admin.stale", e.Code));
+        Assert.Empty(_audit.Entries);
+    }
+
+    [Fact]
     public async Task Category_update_and_delete_report_missing_and_duplicate()
     {
         _repo.Outcome = AdminOutcome.NotFound;
@@ -250,6 +270,26 @@ public sealed class AdminServiceTests
         _repo.Outcome = AdminOutcome.Done;
         Assert.True((await _service.UpdateCategoryAsync(Actor, 9, new CategoryCommand("Y tế", "🏥"), CancellationToken.None)).IsSuccess);
         Assert.True((await _service.DeleteCategoryAsync(Actor, 9, CancellationToken.None)).IsSuccess);
+    }
+
+    [Fact]
+    public async Task Deleting_a_category_in_use_is_a_conflict_until_another_one_takes_its_postings()
+    {
+        var none = CancellationToken.None;
+        _repo.Outcome = AdminOutcome.InUse;
+        Assert.Equal("category.in_use", (await _service.DeleteCategoryAsync(Actor, 9, none)).Error.Code);
+
+        _repo.Outcome = AdminOutcome.ReplacementNotFound;
+        Assert.Equal("category.replacement_not_found", (await _service.DeleteCategoryAsync(Actor, 9, none, 99)).Error.Code);
+        Assert.Equal("category.replacement_invalid", (await _service.DeleteCategoryAsync(Actor, 9, none, 9)).Error.Code);
+        Assert.Equal("category.replacement_invalid", (await _service.DeleteCategoryAsync(Actor, 9, none, 0)).Error.Code);
+        Assert.Empty(_audit.Entries);
+
+        _repo.Outcome = AdminOutcome.Done;
+        _repo.Label = "Y tế";
+        Assert.True((await _service.DeleteCategoryAsync(Actor, 9, none, 2)).IsSuccess);
+        Assert.Equal(2, _repo.LastReplacement);
+        Assert.Equal("replacement=Y tế", Assert.Single(_audit.Entries).Details);
     }
 
     // ---- audit trail ----------------------------------------------------------------------------------------------

@@ -31,21 +31,33 @@ JOB = {"id": 1, "title": "Lập trình viên Frontend", "company": "Công ty Án
        "description": "Xây dựng giao diện web.\nYêu cầu: React, TypeScript.", "related_jobs": [], "applicants": 3}
 JOBS = [dict(JOB, id=n, title=f"Lập trình viên {n}") for n in range(1, 9)]
 CATEGORIES = [{"label": "Công nghệ thông tin", "icon": "code", "count": 8}, {"label": "Kinh doanh", "icon": "briefcase", "count": 4}]
-SAVED = [dict(rest_stub.job_dto(j), jobId=j["id"], savedAt="2026-12-01T00:00:00") for j in JOBS[:3]]
+SAVED = [dict(rest_stub.job_dto(j), jobId=j["id"], listId=None, savedAt="2026-12-01T00:00:00") for j in JOBS[:3]]
+FACET = [{"value": "Junior", "count": 8}]
 EXTRA = {
+    "/jobs/search": {"items": [rest_stub.job_dto(j) for j in JOBS], "page": 1, "pageSize": 10, "total": len(JOBS), "featuredIds": [], "words": ["Lập trình viên"],
+                     "facets": {"type": [{"value": "Toàn thời gian", "count": 8}], "level": FACET, "category": [], "mode": [], "experience": [], "company": [{"value": "Công ty Ánh Dương", "count": 8}]}},
+    "/email-verification": {"required": True},
+    "/admin/reports": {"page": 1, "pageSize": 10, "total": 1, "items": [{"id": 1, "jobId": 1, "title": "Lập trình viên 1", "company": "Công ty Ánh Dương", "reporterEmail": "an@example.com", "reason": "Yêu cầu nộp phí", "createdAt": "2026-12-20T00:00:00"}]},
+    "/admin/insights": {"applicationsPerDay": [{"day": f"2026-12-{n:02d}", "count": n % 5} for n in range(1, 31)], "topCategories": [{"name": "Công nghệ thông tin", "jobs": 8}]},
+    # FEAT-16: one unread and one read row, so the bell shows its count and the page both looks.
+    "/me/notifications": {"page": 1, "pageSize": 20, "total": 2, "unread": 1, "items": [
+        {'id': 1, 'kind': 'application.status', 'subject': 'Chuyên viên đào tạo và phát triển nguồn nhân lực cấp cao khu vực miền Bắc', 'detail': 'interview', 'refId': 1, 'createdAt': '2026-12-02T00:00:00Z', 'read': False},
+        {'id': 2, 'kind': 'welcome', 'subject': None, 'detail': None, 'refId': None, 'createdAt': '2026-12-01T00:00:00Z', 'read': True},
+    ]},
+    "/me/saved-lists": {"lists": [{"id": 1, "name": "Ưu tiên", "count": 1}], "unsorted": 1},
     "/me/saved-jobs": {"items": SAVED, "page": 1, "pageSize": 100, "total": len(SAVED)},
-    "/me/applications": {"page": 1, "pageSize": 20, "total": 2, "items": [{"id": j["id"], "jobId": j["id"], "status": "new", "appliedAt": "2026-12-01", "title": j["title"], "company": j["company"], "location": j["location"], "salary": j["salary"], "logo": None} for j in JOBS[:2]]},
+    "/me/applications": {"page": 1, "pageSize": 20, "total": 2, "items": [{"id": j["id"], "jobId": j["id"], "status": "new", "appliedAt": "2026-12-01", "history": [], "unread": False, "title": j["title"], "company": j["company"], "location": j["location"], "salary": j["salary"], "logo": None, "closed": False} for j in JOBS[:2]]},
     "/me/profile": dict(dict.fromkeys(["dob", "gender", "address", "position", "experience", "skills", "industry", "bio", "education", "avatar", "cvName"]), id=1, fullName="Nguyễn Văn An", email="an@example.com", phone="0901234567"),
     "/messages": {"page": 1, "pageSize": 50, "total": 1, "items": [{"id": 1, "jobId": 1, "title": "Lập trình viên 1", "name": "HR", "company": "Công ty Ánh Dương", "preview": "Chào bạn", "lastAt": "2026-12-02T00:00:00", "unread": 2}]},
     # UI-12: rows in the employer tables, so the browser checks see them with data and not only empty states.
     "/employer/summary": {"activeJobs": 2, "pendingJobs": 1, "closedJobs": 1, "totalApplicants": 2, "newApplicants": 1, "shortlistedApplicants": 1},
     "/employer/jobs": {"page": 1, "pageSize": 10, "total": 2, "items": [
-        {"id": n, "title": title, "location": "Hà Nội", "workType": "Toàn thời gian", "level": "Junior", "salary": "15 - 25 triệu", "status": status, "deadline": "2099-12-31", "createdAt": "2026-12-01T00:00:00", "categoryName": None, "applicationCount": n, "rejectReason": None}
+        {"id": n, "title": title, "location": "Hà Nội", "workType": "Toàn thời gian", "level": "Junior", "salary": "15 - 25 triệu", "status": status, "deadline": "2099-12-31", "createdAt": "2026-12-01T00:00:00", "categoryName": None, "applicationCount": n, "rejectReason": None, "screeningFlags": None, "requiresCv": False}
         for n, title, status in ((1, "Chuyên viên đào tạo và phát triển nguồn nhân lực cấp cao khu vực miền Bắc", "active"), (2, "Kế toán", "pending"))]},
     "/employer/applications": {"page": 1, "pageSize": 10, "total": 2, "items": [
-        {"applicationId": n, "jobId": 1, "jobTitle": "Lập trình viên Frontend", "status": status, "appliedAt": "2026-12-02T00:00:00", "userId": n, "fullName": name, "email": "ungvien@example.com", "phone": "0901234567", "address": "Hà Nội", "position": "Kỹ sư phần mềm", "experience": "1-2 năm", "skills": "React, TypeScript, CSS", "hasCv": True, "cvName": "cv.pdf"}
+        {"applicationId": n, "jobId": 1, "jobTitle": "Lập trình viên Frontend", "status": status, "appliedAt": "2026-12-02T00:00:00", "userId": n, "fullName": name, "email": "ungvien@example.com", "phone": "0901234567", "address": "Hà Nội", "position": "Kỹ sư phần mềm", "experience": "1-2 năm", "skills": "React, TypeScript, CSS", "hasCv": True, "cvName": "cv.pdf", "coverLetter": None}
         for n, name, status in ((1, "Nguyễn Thị Minh Khai", "new"), (2, "Trần Văn Bình", "shortlisted"))]},
-    "/employer/company": {"company": "Công ty Ánh Dương", "industry": "Công nghệ", "email": "hr@example.com", "website": "https://example.com", "bio": "Mô tả"},
+    "/employer/company": {"company": "Công ty Ánh Dương", "industry": "Công nghệ", "email": "hr@example.com", "website": "https://example.com", "bio": "Mô tả", "taxCode": None, "verified": False, "logo": None},
 }
 SESSIONS = {
     "seeker": {"role": "user", "name": "Nguyễn Văn An", "email": "an@example.com", "rememberMe": "true"},
@@ -72,8 +84,8 @@ CONSENT_INIT = "localStorage.setItem('jobhot.consent', JSON.stringify({v: 1, dia
 PAGES = [  # (route, session)
     ("/", None), ("/jobs", None), ("/jobs/1", None), ("/companies", None), ("/companies/1", None), ("/companies/1", "seeker"), ("/companies?view=following", "seeker"), ("/contact", None), ("/about", None), ("/privacy", None), ("/terms", None),
     ("/login", None), ("/register", None), ("/forgot-password", None),
-    ("/khong-co-trang-nay", None), ("/admin", "seeker"),  # 404 and 403 (UI-14)
-    ("/overview", "seeker"), ("/saved", "seeker"), ("/applications", "seeker"), ("/account", "seeker"), ("/settings", "seeker"), ("/employer", "employer"), ("/admin", "admin"),
+    ("/verify-email#x", None), ("/admin?tab=reports", "admin"), ("/admin?tab=jobs", "admin"), ("/admin?tab=users", "admin"), ("/khong-co-trang-nay", None), ("/admin", "seeker"),  # 404 and 403 (UI-14)
+    ("/overview", "seeker"), ("/saved", "seeker"), ("/applications", "seeker"), ("/account", "seeker"), ("/settings", "seeker"), ("/notifications", "seeker"), ("/employer", "employer"), ("/admin", "admin"),
 ]
 VIEWPORTS = {"desktop": {"width": 1280, "height": 800}, "phone": {"width": 390, "height": 800}}
 
@@ -136,12 +148,12 @@ def _rows(*items):
 _LONG = "Chuyên viên đào tạo và phát triển nguồn nhân lực cấp cao khu vực miền Bắc"
 _AT = "2026-12-01T08:00:00"
 EXTRA.update({
-    "/admin/stats": {"totalJobs": 3, "activeJobs": 1, "pendingJobs": 1, "totalUsers": 3, "totalEmployers": 1, "totalSeekers": 1, "totalCategories": 1, "totalApplications": 2,
+    "/admin/stats": {"totalJobs": 3, "openJobs": 1, "activeJobs": 1, "pendingJobs": 1, "totalUsers": 3, "totalEmployers": 1, "totalSeekers": 1, "totalCategories": 1, "totalApplications": 2,
                      "categoryStats": []},
     "/admin/analytics": {"months": [{"month": f"2026-{m:02d}", "users": m, "jobs": 12 - m, "applications": m * 2} for m in range(7, 13)]},
-    "/admin/users": _rows({"id": 2, "fullName": "Nguyễn Thị Minh Khai " + _LONG, "email": "mot.dia.chi.email.rat.dai.de.kiem.tra@congty-anhduong.example.com", "role": "employer", "status": "active", "company": "Công ty Ánh Dương", "position": None, "createdAt": _AT}),
-    "/admin/jobs": _rows({"id": 1, "title": _LONG, "company": "Công ty Ánh Dương", "location": "Hà Nội", "workType": "Full-time", "level": "Senior", "salary": None, "status": "pending", "createdAt": _AT, "deadline": "2030-01-01", "applicationCount": 2, "categoryId": 1, "categoryName": "Công nghệ thông tin", "categoryIcon": "code"}),
-    "/admin/categories": _rows({"id": 1, "name": "Công nghệ thông tin", "icon": "code", "createdAt": _AT, "jobCount": 3}),
+    "/admin/users": _rows({"id": 2, "fullName": "Nguyễn Thị Minh Khai " + _LONG, "email": "mot.dia.chi.email.rat.dai.de.kiem.tra@congty-anhduong.example.com", "role": "employer", "status": "active", "company": "Công ty Ánh Dương", "position": None, "createdAt": _AT, "version": "1"}),
+    "/admin/jobs": _rows({"id": 1, "title": _LONG, "company": "Công ty Ánh Dương", "location": "Hà Nội", "workType": "Full-time", "level": "Senior", "salary": None, "status": "pending", "createdAt": _AT, "deadline": "2030-01-01", "applicationCount": 2, "categoryId": 1, "categoryName": "Công nghệ thông tin", "categoryIcon": "code", "version": "1"}),
+    "/admin/categories": _rows({"id": 1, "name": "Công nghệ thông tin", "icon": "code", "createdAt": _AT, "jobCount": 3, "version": "1"}),
     "/admin/messages": _rows({"id": 1, "name": "Trần Văn Bình", "email": "binh@example.com", "message": (_LONG + ". ") * 3, "createdAt": _AT, "status": "unhandled", "resolvedAt": None},
                              {"id": 2, "name": "Lê Thị Hoa", "email": "hoa@example.com", "message": "Cảm ơn JobHot.", "createdAt": _AT, "status": "resolved", "resolvedAt": _AT}),
     "/admin/ratings": _rows({"id": 1, "rating": 4, "comment": _LONG, "createdAt": _AT, "published": False}),
@@ -161,6 +173,20 @@ EXTRA.update({
 })
 
 
+def open_compare(page):
+    """NEW-161, shared with the a11y and responsive checks: on /saved, pick three jobs and open the comparison. One posting has a long title, one is gone and one cannot be read."""
+    long = rest_stub.job_dto(dict(JOB, title=_LONG + " " + "x" * 60, salary="Thỏa thuận theo năng lực, từ 15.000.000 đến 25.000.000 đồng mỗi tháng", deadline="2001-01-01"))
+    page.route("**/api/v1/jobs/1", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"job": long, "relatedJobs": []})))
+    page.route("**/api/v1/jobs/2", lambda r: r.fulfill(status=404, content_type="application/json", body="{}"))
+    page.route("**/api/v1/jobs/3", lambda r: r.fulfill(status=500, content_type="application/json", body="{}"))
+    boxes = page.locator("input[type=checkbox]")
+    for n in range(3):
+        boxes.nth(n).check()
+    page.locator("button:has-text('So sánh (')").click()
+    page.get_by_text("Tin không còn công khai").wait_for()
+    page.wait_for_timeout(400)
+
+
 def skip(reason):
     print(f"dark-check: SKIPPED - {reason}")
     sys.exit(1 if os.environ.get("REQUIRE_BROWSER") == "1" else 0)
@@ -176,7 +202,7 @@ class Site(BaseHTTPRequestHandler):
         if path != "/" and target.is_file() and DIST in target.parents:
             kind = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".json": "application/json"}.get(target.suffix, "application/octet-stream")
             return self._send(200, kind, target.read_bytes())
-        self._send(200, "text/html", (DIST / "index.html").read_bytes())
+        self._send(200, "text/html", (DIST / "app-shell.html").read_bytes())
 
     do_POST = do_GET
 
@@ -279,6 +305,17 @@ def main():
                     if route == "/" and session is None and viewport == "desktop":
                         pass
                     ctx.close()
+
+                # NEW-161: the comparison dialog
+                ctx = context_for(browser, mode, viewport, "seeker")
+                page = ctx.new_page()
+                page.goto(base + "/saved", wait_until="networkidle")
+                force(page, mode)
+                open_compare(page)
+                judge(page.evaluate(MEASURE), f"{viewport}/{mode} comparison dialog", failures, stats)
+                if shots and mode == "attribute":
+                    page.screenshot(path=str(shots / f"{viewport}-compare.png"))
+                ctx.close()
 
                 # floating pieces
                 ctx = context_for(browser, mode, viewport, "seeker")

@@ -17,8 +17,8 @@ describe('auth form schemas (TS-13)', () => {
     it('asks for the account type before consent', () => {
         const empty = { role: null, industry: '', company: '', acceptTerms: false };
         expect(messages(roleSchema, empty)).toEqual({ role: 'Vui lòng chọn loại tài khoản.' });
-        expect(messages(roleSchema, { ...empty, role: 'employer' })).toEqual({ acceptTerms: 'Vui lòng đồng ý để tạo tài khoản.' });
-        expect(messages(roleSchema, { ...empty, role: 'employer', acceptTerms: true })).toEqual({});
+        expect(messages(roleSchema, { ...empty, role: 'employer' })).toEqual({ company: 'Vui lòng nhập tên công ty.', acceptTerms: 'Vui lòng đồng ý để tạo tài khoản.' });
+        expect(messages(roleSchema, { ...empty, role: 'employer', company: 'FPT', acceptTerms: true })).toEqual({});
     });
 
     it('wants a six-digit code', () => {

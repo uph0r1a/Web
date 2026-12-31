@@ -23,7 +23,7 @@ fi
 
 PORT="${PORT:-5097}"
 dotnet build backend/tests/JobHot.Api.Harness -v q --nologo >/dev/null
-env ASPNETCORE_URLS="http://127.0.0.1:$PORT" ASPNETCORE_ENVIRONMENT=Development RateLimiting__AuthPermitsPerMinute=1000 \
+env ASPNETCORE_URLS="http://127.0.0.1:$PORT" ASPNETCORE_ENVIRONMENT=Development Auth__RequireAdminTwoFactor=false RateLimiting__AuthPermitsPerMinute=1000 \
   RateLimiting__ContactPermitsPerHour=1000 RateLimiting__RatingPermitsPerHour=1000 \
   dotnet backend/tests/JobHot.Api.Harness/bin/Debug/net10.0/JobHot.Api.Harness.dll >/tmp/jobhot-harness-golden.log 2>&1 &
 PID=$!

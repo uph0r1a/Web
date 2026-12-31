@@ -1,4 +1,5 @@
-import { checkConfirm, checkEmail, checkFullName, checkNewPassword } from './validation';
+import { checkConfirm, checkEmail, checkFullName } from './validation';
+import { checkNewPassword } from './passwordRules';
 import { judged, z } from './zod';
 
 /** The forms of the register and password-reset pages (TS-13). The messages come from `validation.ts`, which the sign-in page also uses, so each rule is written once. */
@@ -24,6 +25,8 @@ export const roleSchema = judged(
     },
     {
         role: (values) => (values.role ? '' : 'Vui lòng chọn loại tài khoản.'),
+        // NEW-53: the server refuses an employer without one
+        company: (values) => (values.role !== 'employer' || /[\p{L}\p{N}]/u.test(values.company) ? '' : 'Vui lòng nhập tên công ty.'),
         // One thing at a time: consent is asked for once an account type is chosen (SEC-20: never pre-ticked).
         acceptTerms: (values) => (!values.role || values.acceptTerms ? '' : 'Vui lòng đồng ý để tạo tài khoản.'),
     },

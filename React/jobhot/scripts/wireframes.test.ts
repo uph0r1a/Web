@@ -8,7 +8,7 @@ import { SCREENS, renderAll } from './wireframes';
 const root = join(import.meta.dirname, '..');
 const dir = join(root, 'docs', 'design', 'wireframes');
 /** Addresses without a wireframe: plain text pages and the one-button unsubscribe page. Redirects are skipped by rule. */
-const NOT_DRAWN = ['/about', '/privacy', '/terms', '/contact', '/alerts/unsubscribe'];
+const NOT_DRAWN = ['/about', '/verify-email', '/privacy', '/terms', '/contact', '/alerts/unsubscribe'];
 const lf = (value: string) => value.replaceAll('\r\n', '\n');
 
 describe('wireframes', () => {

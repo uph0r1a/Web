@@ -1,3 +1,4 @@
+import i18n from '../../i18n';
 import { useState } from 'react';
 import { useCombobox } from 'downshift';
 import { ChevronDown } from 'lucide-react';
@@ -18,7 +19,7 @@ interface ComboboxProps {
 const fold = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/đ/g, 'd');
 
 /** A list to pick one value from, filtered by typing (WAI-ARIA combobox, from downshift). */
-const Combobox = ({ label, options, value, onChange, placeholder, emptyText = 'Không có lựa chọn phù hợp.', initialIsOpen = false }: ComboboxProps) => {
+const Combobox = ({ label, options, value, onChange, placeholder, emptyText = i18n.t('Không có lựa chọn phù hợp.'), initialIsOpen = false }: ComboboxProps) => {
     const [query, setQuery] = useState<string | null>(null);
     const items = query ? options.filter((option) => fold(option).includes(fold(query.trim()))) : [...options];
     const { isOpen, getLabelProps, getInputProps, getMenuProps, getItemProps, getToggleButtonProps, highlightedIndex } = useCombobox({
@@ -52,7 +53,7 @@ const Combobox = ({ label, options, value, onChange, placeholder, emptyText = 'K
                 <button
                     type="button"
                     {...getToggleButtonProps()}
-                    aria-label={`Mở danh sách ${label}`}
+                    aria-label={i18n.t('Mở danh sách {{v0}}', { v0: label })}
                     className="absolute inset-y-0 right-0 flex w-12 items-center justify-center rounded-control text-muted focus-ring"
                 >
                     <ChevronDown className="size-5" aria-hidden="true" />

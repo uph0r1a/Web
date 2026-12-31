@@ -1,3 +1,4 @@
+import i18n from '../../i18n';
 import { Link, useLocation } from 'react-router-dom';
 import { Briefcase, Bookmark, FileText, UserRound, type LucideIcon } from 'lucide-react';
 import { cx } from '../../lib/format';
@@ -11,10 +12,18 @@ interface NavItem {
 }
 
 const ITEMS: NavItem[] = [
-    { to: '/jobs', label: 'Việc làm', icon: Briefcase, isActive: (path) => path === '/' || path.startsWith('/jobs') || path.startsWith('/companies') },
-    { to: '/saved', label: 'Đã lưu', icon: Bookmark, isActive: (path) => path.startsWith('/saved') },
-    { to: '/applications', label: 'Đơn của tôi', icon: FileText, isActive: (path) => path.startsWith('/applications') },
-    { to: '/overview', label: 'Tài khoản', icon: UserRound, isActive: (path) => path.startsWith('/overview') || path.startsWith('/account') },
+    { to: '/jobs', get label() {
+        return i18n.t('Việc làm');
+    }, icon: Briefcase, isActive: (path) => path === '/' || path.startsWith('/jobs') || path.startsWith('/companies') },
+    { to: '/saved', get label() {
+        return i18n.t('Đã lưu');
+    }, icon: Bookmark, isActive: (path) => path.startsWith('/saved') },
+    { to: '/applications', get label() {
+        return i18n.t('Đơn của tôi');
+    }, icon: FileText, isActive: (path) => path.startsWith('/applications') },
+    { to: '/overview', get label() {
+        return i18n.t('Tài khoản');
+    }, icon: UserRound, isActive: (path) => path.startsWith('/overview') || path.startsWith('/account') },
 ];
 
 /** Floating glass bottom navigation for phones (direction.md §7 allows glass on this chrome). */
@@ -22,7 +31,7 @@ const MobileNav = () => {
     const { pathname } = useLocation();
 
     return (
-        <nav aria-label="Điều hướng nhanh" className="glass fixed inset-x-3 bottom-3 z-40 rounded-[24px] px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 md:hidden">
+        <nav aria-label={i18n.t('Điều hướng nhanh')} className="glass fixed inset-x-3 bottom-3 z-40 rounded-[24px] px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 md:hidden">
             <ul className="grid grid-cols-4">
                 {ITEMS.map(({ to, label, icon: Icon, isActive }) => {
                     const active = isActive(pathname);

@@ -1,3 +1,4 @@
+import i18n from '../../i18n';
 import { useEffect, useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import Button from '../ui/Button';
@@ -23,12 +24,12 @@ const CvPreview = ({ applicationId }: { applicationId: number }) => {
 
     const show = async () => {
         setMessage('');
-        if (navigator.pdfViewerEnabled === false) return setMessage('Trình duyệt này không hiển thị được PDF. Hãy tải CV về máy.');
+        if (navigator.pdfViewerEnabled === false) return setMessage(i18n.t('Trình duyệt này không hiển thị được PDF. Hãy tải CV về máy.'));
         setLoading(true);
         const result = await restDownload(`/employer/applications/${applicationId}/cv`);
         setLoading(false);
-        if (!result.ok || !result.blob) return setMessage(result.message || 'Không tải được CV.');
-        if (result.blob.type !== 'application/pdf') return setMessage('Chỉ xem trước được CV dạng PDF. Hãy tải CV về máy.');
+        if (!result.ok || !result.blob) return setMessage(result.message || i18n.t('Không tải được CV.'));
+        if (result.blob.type !== 'application/pdf') return setMessage(i18n.t('Chỉ xem trước được CV dạng PDF. Hãy tải CV về máy.'));
         setUrl(URL.createObjectURL(new Blob([result.blob], { type: 'application/pdf' })));
     };
 
@@ -36,14 +37,14 @@ const CvPreview = ({ applicationId }: { applicationId: number }) => {
         <div className="mt-3">
             <Button variant="secondary" size="sm" className="h-11" loading={loading} onClick={() => (url ? setUrl('') : void show())}>
                 {url ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
-                {url ? 'Ẩn CV' : 'Xem trước CV'}
+                {url ? i18n.t('Ẩn CV') : i18n.t('Xem trước CV')}
             </Button>
             {message && (
                 <Notice tone="info" className="mt-3">
                     {message}
                 </Notice>
             )}
-            {url && <iframe title="Xem trước CV" src={url} className="mt-3 h-[60vh] w-full rounded-control border border-line" />}
+            {url && <iframe title={i18n.t('Xem trước CV')} src={url} className="mt-3 h-[60vh] w-full rounded-control border border-line" />}
         </div>
     );
 };

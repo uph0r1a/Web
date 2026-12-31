@@ -1,3 +1,4 @@
+using System.Data;
 using System.Linq.Expressions;
 using JobHot.Application.Abstractions;
 using JobHot.Application.Files;
@@ -96,6 +97,12 @@ internal sealed class EfUserRepository(JobHotDbContext db) : IUserRepository
         db.Users.Attach(stub);
         var entry = db.Entry(stub);
 
+        if (update.Education is not null)
+        {
+            stub.Education = update.Education.Length == 0 ? null : update.Education;
+            entry.Property(u => u.Education).IsModified = true;
+        }
+
         foreach (var column in new[]
         {
             nameof(UserEntity.FullName), nameof(UserEntity.Phone), nameof(UserEntity.Dob), nameof(UserEntity.Gender), nameof(UserEntity.Address),
@@ -147,6 +154,9 @@ internal sealed class EfUserRepository(JobHotDbContext db) : IUserRepository
         }
     }
 
+    public async Task<bool> SetLanguageAsync(int id, string language, CancellationToken ct) =>
+        await db.Users.Where(u => u.Id == id && u.DeletedAt == null).ExecuteUpdateAsync(setters => setters.SetProperty(u => u.Language, language), ct) > 0;
+
     public async Task<bool> SetPasswordAsync(string email, string passwordHash, DateTime changedAtUtc, CancellationToken ct) =>
         await db.Users.Where(u => u.Email == email && u.DeletedAt == null)
             .ExecuteUpdateAsync(setters => setters
@@ -156,6 +166,25 @@ internal sealed class EfUserRepository(JobHotDbContext db) : IUserRepository
     public async Task<bool> UpgradePasswordHashAsync(int id, string currentHash, string newHash, CancellationToken ct) =>
         await db.Users.Where(u => u.Id == id && u.PasswordHash == currentHash)
             .ExecuteUpdateAsync(setters => setters.SetProperty(u => u.PasswordHash, newHash), ct) > 0;
+
+    public Task<SuspendAdminOutcome> SuspendAdminAsync(int id, DateTime nowUtc, CancellationToken ct) =>
+        // EnableRetryOnFailure means a hand-made transaction has to run inside the execution strategy.
+        db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            // Serializable: the reads lock what they saw, so of two operators suspending the last two administrators one deadlocks, retries and is refused.
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var admins = db.Users.Where(u => u.Role == UserRole.Admin && u.DeletedAt == null);
+
+            var status = await admins.Where(u => u.Id == id).Select(u => (UserStatus?)u.Status).FirstOrDefaultAsync(ct);
+            if (status is null) return SuspendAdminOutcome.NotFound;
+            if (status == UserStatus.Suspended) return SuspendAdminOutcome.AlreadySuspended;
+            if (!await admins.AnyAsync(u => u.Id != id && u.Status == UserStatus.Active, ct)) return SuspendAdminOutcome.LastActiveAdmin;
+
+            await db.Users.Where(u => u.Id == id).ExecuteUpdateAsync(setters => setters.SetProperty(u => u.Status, UserStatus.Suspended), ct);
+            await db.Sessions.Where(s => s.UserId == id && s.RevokedAt == null).ExecuteUpdateAsync(setters => setters.SetProperty(s => s.RevokedAt, (DateTime?)nowUtc), ct);
+            await transaction.CommitAsync(ct);
+            return SuspendAdminOutcome.Done;
+        });
 
     // An expression (not a method) so EF selects just these columns instead of loading the whole row.
     private static readonly Expression<Func<UserEntity, User>> ToUser = u =>

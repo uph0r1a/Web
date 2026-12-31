@@ -151,7 +151,7 @@ public sealed class SavedSearchService(ISavedSearchRepository searches, IJobRepo
         var found = await jobs.SearchActiveAsync(new JobSearchCriteria(), ct);
         var keyword = filters["keyword"].FirstOrDefault();
         var location = filters["location"].FirstOrDefault();
-        var today = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime);
+        var today = JobCalendar.Today(clock);
         bool Ticked(string key, string? value) => !filters[key].Any() || (value is not null && filters[key].Contains(value));
 
         var salary = filters["salary"].FirstOrDefault();

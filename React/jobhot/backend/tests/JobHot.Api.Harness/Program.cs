@@ -12,6 +12,7 @@ using JobHot.Application.Employer;
 using JobHot.Application.Feedback;
 using JobHot.Application.Files;
 using JobHot.Application.Jobs;
+using JobHot.Application.Maintenance;
 using JobHot.Application.Seeker;
 using JobHot.Harness;
 using Microsoft.AspNetCore.DataProtection;
@@ -34,9 +35,16 @@ if (configuration.GetValue<bool>("Harness:EnforceStartupConfig")) StartupConfigu
 builder.Services.Configure<AuthOptions>(configuration.GetSection(AuthOptions.Section));
 builder.Services.Configure<RateLimitOptions>(configuration.GetSection(RateLimitOptions.Section));
 builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping);
+builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Converters.Add(new JobHot.Api.Infrastructure.UtcDateTimeConverter()));
 
 // Application services (the composition root lives here so the Application project stays framework-free).
+builder.Services.AddSingleton<StatsCache>(); // NEW-108
+builder.Services.AddSingleton<SearchIndex>(); // NEW-238
 builder.Services.AddScoped<JobQueryService>();
+builder.Services.AddScoped<JobHot.Application.Seo.SeoService>();
+builder.Services.AddScoped<JobHot.Application.Admin.AdminBootstrapService>();
+builder.Services.AddScoped<JobHot.Application.Admin.AdminAccountService>();
+builder.Services.AddMemoryCache();
 builder.Services.AddScoped<CategoryQueryService>();
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<AccountAccessService>();
@@ -45,13 +53,27 @@ builder.Services.AddScoped<JobHot.Application.Account.AccountService>();
 builder.Services.AddSingleton<JobHot.Application.Account.IAccountRepository, FakeAccounts>();
 builder.Services.AddScoped<EmployerService>();
 builder.Services.AddScoped<FeedbackService>();
+builder.Services.AddSingleton<JobHot.Application.Auth.IConsentRepository, FakeConsents>();
+builder.Services.AddScoped<JobHot.Application.Auth.ConsentService>();
 builder.Services.AddScoped<JobHot.Application.Billing.BillingService>();
 builder.Services.AddScoped<JobHot.Application.Alerts.SavedSearchService>();
+builder.Services.AddSingleton(new JobHot.Application.Push.PushOptions(null, null, null));
+builder.Services.AddSingleton<JobHot.Application.Push.IPushRepository, FakePush>();
+builder.Services.AddScoped<JobHot.Application.Push.PushService>();
 builder.Services.AddScoped<AdminService>();
+builder.Services.AddScoped<MaintenanceService>(); // FEAT-13
+builder.Services.AddScoped<TwoFactorService>(); // FEAT-18
+builder.Services.AddScoped<ExternalSignInService>();
+builder.Services.AddSingleton<ISecretProtector, TwoFactorSecrets>();
+builder.Services.AddSingleton(configuration.GetSection(GoogleOptions.Section).Get<GoogleOptions>() ?? new GoogleOptions());
+builder.Services.AddSingleton<GoogleSignIn>();
+builder.Services.AddSingleton<OAuthProviders>();
 builder.Services.AddScoped<PasswordResetService>();
 builder.Services.AddScoped<FileStore>();
 builder.Services.AddScoped<AccountFileService>();
 builder.Services.AddScoped<AvatarService>();
+builder.Services.AddScoped<LanguagePreferenceService>();
+builder.Services.AddScoped<CompanyLogoService>();
 builder.Services.AddSingleton<ISecretGenerator, CryptoSecretGenerator>();
 builder.Services.AddSingleton<PasswordTimingDecoy>();
 builder.Services.AddFakes();
@@ -83,9 +105,17 @@ builder.Services.AddJobHotForwardedHeaders(configuration);
 
 var app = builder.Build();
 
+// NEW-128: the real operator command on the seeded in-memory store, so run-e2e.sh can drive it from a shell.
+if (JobHot.Api.Cli.AdminCommand.IsRequested(args))
+{
+    Environment.ExitCode = await JobHot.Api.Cli.AdminCommand.RunAsync(app.Services, args, Console.Out, Console.Error, CancellationToken.None);
+    return;
+}
+
 app.UseJobHotForwardedHeaders();
 
 app.UseJobHotExceptionHandler();
+app.UseJobHotStatusCodePages(); // as Program.cs: replies nobody else gave a body (401, 404, 405, 415)
 if (!app.Environment.IsDevelopment()) app.UseHsts();
 app.UseApiSecurityHeaders();
 app.UseJobHotCors();
@@ -97,8 +127,11 @@ app.UseAuthorization();
 app.MapHealthChecks("/health/live", new() { Predicate = _ => false });
 app.MapHealthChecks("/health/ready", new() { Predicate = check => check.Tags.Contains("ready") });
 app.MapV1();
+app.MapSeo(); // FEAT-34: crawler pages and sitemaps
 app.MapJobHotOpenApi(configuration, app.Environment); // MIG-02 (the real Program.cs does the same)
 
+app.MapPost("/__test/forget-consent", (string email, Store s) => { lock (s.Gate) s.NoConsent.Add(s.Users.First(u => u.Email == email).Id); return Results.NoContent(); });
+app.MapPost("/__test/applicant", (Store s, int jobId, int userId) => { lock (s.Gate) { var id = s.Applications.Max(a => a.Id) + 1; s.Applications.Add((id, jobId, userId)); return id; } });
 app.MapGet("/__test/codes", (Store s) => { lock (s.Gate) return s.SentCodes.Select(c => new { c.To, c.Code }).ToList(); });
 // FEAT-15: the digest runs as a command in production; here it runs into a list, and a job can appear between two runs.
 app.MapPost("/__test/job-alerts", async (JobHot.Application.Alerts.SavedSearchService service, CancellationToken ct) =>
@@ -107,7 +140,16 @@ app.MapPost("/__test/job-alerts", async (JobHot.Application.Alerts.SavedSearchSe
     await service.SendDigestsAsync(mailer, _ => { }, ct);
     return mailer.Mails;
 });
-app.MapPost("/__test/job", (Store s, string title, string level, long? salary) => { lock (s.Gate) { var id = ++s.NextJobId; s.Jobs.Add(new FakeJob { Id = id, EmployerId = 2, CategoryId = 1, Title = title, Company = "ACME", Level = level, SalaryMin = salary, SalaryMax = salary, Status = JobHot.Domain.JobStatus.Active }); return id; } });
+app.MapPost("/__test/job", (Store s, string title, string level, long? salary, DateOnly? deadline, int? employerId) => { lock (s.Gate) { var id = ++s.NextJobId; s.Jobs.Add(new FakeJob { Id = id, EmployerId = employerId ?? 2, CategoryId = 1, Title = title, Company = "ACME", Level = level, SalaryMin = salary, SalaryMax = salary, Deadline = deadline, Status = JobHot.Domain.JobStatus.Active }); return id; } });
+// FEAT-13 / NEW-128: the operator commands, run as the real program would run them.
+app.MapPost("/__test/cli", async (IServiceProvider services, string[] args, CancellationToken ct) =>
+{
+    var (output, error) = (new StringWriter(), new StringWriter());
+    var code = JobHot.Api.Cli.MaintenanceCommand.IsRequested(args)
+        ? await JobHot.Api.Cli.MaintenanceCommand.RunAsync(services, args, output, error, ct)
+        : await JobHot.Api.Cli.AdminCommand.RunAsync(services, args, output, error, ct);
+    return new { code, output = output.ToString(), error = error.ToString() };
+});
 app.MapGet("/__test/resets", (Store s) => { lock (s.Gate) return s.Resets.Select(r => new { r.Id, r.Email, r.Attempts, used = r.UsedAt != null, verified = r.VerifiedAt != null, r.OtpHash, r.ResetTokenHash }).ToList(); });
 // Moves every stored reset timestamp into the past, standing in for waiting (cool-down, hourly cap, expiry).
 app.MapGet("/__test/age", (Store s, int seconds) => { lock (s.Gate) foreach (var r in s.Resets) { r.CreatedAt = r.CreatedAt.AddSeconds(-seconds); r.OtpExpiresAt = r.OtpExpiresAt.AddSeconds(-seconds); if (r.ResetExpiresAt is { } e) r.ResetExpiresAt = e.AddSeconds(-seconds); } return "ok"; });

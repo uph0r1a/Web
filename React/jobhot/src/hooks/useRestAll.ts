@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 import { useEffect, useState } from 'react';
 import { restAll } from '../lib/api';
 import type { z } from '../lib/zod';
@@ -18,7 +19,7 @@ export const useRestAll = <T>(path: string | null, schema: z.ZodMiniType<T>): { 
         const controller = new AbortController();
         void restAll(path, schema, { signal: controller.signal }).then((result) => {
             if (controller.signal.aborted) return;
-            setSettled({ path, data: result.ok ? result.data : undefined, error: result.ok ? '' : result.message || 'Không tải được dữ liệu.' });
+            setSettled({ path, data: result.ok ? result.data : undefined, error: result.ok ? '' : result.message || i18n.t('Không tải được dữ liệu.') });
         });
 
         return () => controller.abort();

@@ -1,3 +1,5 @@
+import i18n from '../../i18n';
+import { fromUrl, pageFromUrl, useUrlFilters } from '../../hooks/useUrlFilters';
 import SortSelect from './SortSelect';
 import { useState } from 'react';
 import { Mail, MessageSquare } from 'lucide-react';
@@ -23,35 +25,78 @@ type Status = 'unhandled' | 'in_progress' | 'resolved';
 const statusOf = (message: ContactMessage): Status => (message.status in STATUS ? (message.status as Status) : 'unhandled');
 
 const STATUS: Record<Status, { label: string; tone: ChipTone }> = {
-    unhandled: { label: 'Chưa xử lý', tone: 'warn' },
-    in_progress: { label: 'Đang xử lý', tone: 'info' },
-    resolved: { label: 'Đã xử lý', tone: 'success' },
+    unhandled: {
+        get label() {
+            return i18n.t('Chưa xử lý');
+        },
+        tone: 'warn',
+    },
+    in_progress: {
+        get label() {
+            return i18n.t('Đang xử lý');
+        },
+        tone: 'info',
+    },
+    resolved: {
+        get label() {
+            return i18n.t('Đã xử lý');
+        },
+        tone: 'success',
+    },
 };
 
 /** The buttons a message offers, by where it stands now. */
 const MOVES: Record<Status, { to: Status; label: string }[]> = {
     unhandled: [
-        { to: 'in_progress', label: 'Nhận xử lý' },
-        { to: 'resolved', label: 'Đánh dấu đã xử lý' },
+        {
+            to: 'in_progress',
+            get label() {
+                return i18n.t('Nhận xử lý');
+            },
+        },
+        {
+            to: 'resolved',
+            get label() {
+                return i18n.t('Đánh dấu đã xử lý');
+            },
+        },
     ],
     in_progress: [
-        { to: 'resolved', label: 'Đánh dấu đã xử lý' },
-        { to: 'unhandled', label: 'Trả về chưa xử lý' },
+        {
+            to: 'resolved',
+            get label() {
+                return i18n.t('Đánh dấu đã xử lý');
+            },
+        },
+        {
+            to: 'unhandled',
+            get label() {
+                return i18n.t('Trả về chưa xử lý');
+            },
+        },
     ],
-    resolved: [{ to: 'unhandled', label: 'Mở lại' }],
+    resolved: [
+        {
+            to: 'unhandled',
+            get label() {
+                return i18n.t('Mở lại');
+            },
+        },
+    ],
 };
 
 /** What visitors sent through the contact form, and where each one stands (NEW-179). The sender's IP address is never sent to the browser. */
 const MessagesTab = () => {
-    const [search, setSearch] = useState('');
-    const [page, setPage] = useState(1);
-    const [sort, setSort] = useState('-created');
+    const [search, setSearch] = useState(() => fromUrl('q', ''));
+    const [page, setPage] = useState(pageFromUrl);
+    const [sort, setSort] = useState(() => fromUrl('sort', '-created', ['-created', 'created', 'name', 'email']));
     const sortBy = (value: string) => {
         setSort(value);
         setPage(1);
     };
     const term = useDebounced(cleanQuery(search));
-    const [status, setStatus] = useState<Status | 'all'>('all');
+    const [status, setStatus] = useState<Status | 'all'>(() => fromUrl('status', 'all', ['all', ...Object.keys(STATUS)]) as Status | 'all');
+    useUrlFilters({ q: [search, ''], status: [status, 'all'], sort: [sort, '-created'], page: [page, 1] });
     const [busy, setBusy] = useState<number | null>(null);
     const toast = useToast();
 
@@ -69,8 +114,8 @@ const MessagesTab = () => {
         const result = await rest(`/admin/messages/${message.id}/status`, { method: 'PUT', body: { status: to } });
         setBusy(null);
 
-        if (!result.ok) return toast(result.message || 'Không lưu được trạng thái', 'error');
-        toast(`Tin nhắn của ${message.name}: ${STATUS[to].label.toLowerCase()}`);
+        if (!result.ok) return toast(result.message || i18n.t('Không lưu được trạng thái'), 'error');
+        toast(i18n.t('Tin nhắn của {{name}}: {{value}}', { name: message.name, value: STATUS[to].label.toLowerCase() }));
         // The last row of a later page leaves a filtered view: step back instead of showing an empty page.
         if (status !== 'all' && page > 1 && messages.length === 1) setPage(page - 1);
         else list.reload();
@@ -78,26 +123,29 @@ const MessagesTab = () => {
 
     return (
         <>
-            <PageHead title="Liên hệ từ khách truy cập" sub={list.data ? `${list.data.total} tin nhắn${term || status !== 'all' ? ' phù hợp' : ''}` : undefined} />
+            <PageHead
+                title={i18n.t('Liên hệ từ khách truy cập')}
+                sub={list.data ? i18n.t('{{total}} tin nhắn{{value}}', { total: list.data.total, value: term || status !== 'all' ? i18n.t(' phù hợp') : '' }) : undefined}
+            />
             <div className="mb-4 flex flex-wrap items-center gap-3">
                 <FilterPills
-                    label="Lọc theo trạng thái"
+                    label={i18n.t('Lọc theo trạng thái')}
                     value={status}
                     onChange={(value) => {
                         setStatus(value as Status | 'all');
                         setPage(1);
                     }}
-                    options={[{ value: 'all', label: 'Tất cả' }, ...Object.entries(STATUS).map(([value, { label }]) => ({ value, label }))]}
+                    options={[{ value: 'all', label: i18n.t('Tất cả') }, ...Object.entries(STATUS).map(([value, { label }]) => ({ value, label }))]}
                 />
                 <DenseInput
-                    aria-label="Tìm trong tin nhắn"
+                    aria-label={i18n.t('Tìm trong tin nhắn')}
                     type="search"
                     value={search}
                     onChange={(event) => {
                         setSearch(event.target.value);
                         setPage(1);
                     }}
-                    placeholder="Tìm theo tên, email, nội dung"
+                    placeholder={i18n.t('Tìm theo tên, email, nội dung')}
                     className="max-w-xs"
                 />
                 <SortSelect
@@ -115,13 +163,13 @@ const MessagesTab = () => {
             {list.error && !list.data ? (
                 <ErrorState message={list.error} onRetry={list.reload} className="rounded-card border border-line bg-surface" />
             ) : !list.data ? (
-                <div className="space-y-3" role="status" aria-label="Đang tải">
+                <div className="space-y-3" role="status" aria-label={i18n.t('Đang tải')}>
                     <Skeleton className="h-24" />
                     <Skeleton className="h-24" />
                 </div>
             ) : messages.length === 0 ? (
-                <EmptyState icon={MessageSquare} title="Chưa có tin nhắn" className="rounded-card border border-line bg-surface">
-                    {term ? 'Thử đổi từ khóa tìm kiếm.' : status === 'all' ? 'Tin nhắn từ biểu mẫu liên hệ sẽ xuất hiện ở đây.' : 'Không có tin nhắn nào ở trạng thái này.'}
+                <EmptyState icon={MessageSquare} title={i18n.t('Chưa có tin nhắn')} className="rounded-card border border-line bg-surface">
+                    {term ? i18n.t('Thử đổi từ khóa tìm kiếm.') : status === 'all' ? i18n.t('Tin nhắn từ biểu mẫu liên hệ sẽ xuất hiện ở đây.') : i18n.t('Không có tin nhắn nào ở trạng thái này.')}
                 </EmptyState>
             ) : (
                 <ul className={list.loading ? 'flex flex-col gap-3 opacity-60' : 'flex flex-col gap-3'} aria-busy={list.loading}>
@@ -145,7 +193,7 @@ const MessagesTab = () => {
                                 <Chip tone={STATUS[statusOf(message)].tone}>{STATUS[statusOf(message)].label}</Chip>
                                 {message.resolvedAt && (
                                     <span className="tnum text-xs text-muted">
-                                        Xử lý lúc <time dateTime={message.resolvedAt}>{formatDateTime(message.resolvedAt)}</time>
+                                        {i18n.t('Xử lý lúc')} <time dateTime={message.resolvedAt}>{formatDateTime(message.resolvedAt)}</time>
                                     </span>
                                 )}
                                 <span className="flex flex-wrap gap-2 sm:ml-auto">
@@ -153,7 +201,7 @@ const MessagesTab = () => {
                                         <Button
                                             key={to}
                                             variant="secondary"
-                                            aria-label={`${label}: tin nhắn của ${message.name}`}
+                                            aria-label={i18n.t('{{label}}: tin nhắn của {{name}}', { label, name: message.name })}
                                             disabled={busy !== null || list.loading}
                                             onClick={() => void move(message, to)}
                                         >

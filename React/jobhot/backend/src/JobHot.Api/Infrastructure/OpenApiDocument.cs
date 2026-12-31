@@ -57,6 +57,8 @@ public static class OpenApiDocument
         {
             var raw = endpoint.RoutePattern.RawText ?? "";
             if (!raw.StartsWith(ApiPrefix + "/", StringComparison.Ordinal)) continue;
+            // Browser navigations (the Google redirect and callback) are not part of the JSON API.
+            if (endpoint.Metadata.GetMetadata<IExcludeFromDescriptionMetadata>() is { ExcludeFromDescription: true }) continue;
             var methods = endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? [];
             var path = ToOpenApiPath(raw);
             if (!paths.TryGetValue(path, out var item)) paths[path] = item = new JsonObject();

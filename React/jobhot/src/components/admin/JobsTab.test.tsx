@@ -19,11 +19,24 @@ const pending: AdminJobRow = {
     deadline: '2099-01-01',
     applicationCount: 0,
     rejectReason: null,
+    screeningFlags: null,
+    version: 'v1',
     categoryId: null,
     categoryName: null,
     categoryIcon: null,
 };
-const stats: AdminStatsDto = { totalJobs: 5, activeJobs: 2, pendingJobs: 1, totalUsers: 0, totalEmployers: 0, totalSeekers: 0, totalCategories: 0, totalApplications: 0, categoryStats: [] };
+const stats: AdminStatsDto = {
+    totalJobs: 5,
+    activeJobs: 2,
+    pendingJobs: 1,
+    totalUsers: 0,
+    totalEmployers: 0,
+    totalSeekers: 0,
+    totalCategories: 0,
+    totalApplications: 0,
+    categoryStats: [],
+    openJobs: 2,
+};
 const list = (items: AdminJobRow[]) => ({ body: { items, page: 1, pageSize: 15, total: items.length } });
 
 describe('admin JobsTab', () => {
@@ -44,7 +57,7 @@ describe('admin JobsTab', () => {
         await userEvent.type(screen.getByLabelText(/Lý do từ chối/), 'Thiếu mức lương');
         await userEvent.click(screen.getByRole('button', { name: 'Từ chối bài đăng' }));
 
-        await waitFor(() => expect(calls.find((call) => call.method === 'POST')?.body).toEqual({ reason: 'Thiếu mức lương' }));
+        await waitFor(() => expect(calls.find((call) => call.method === 'POST')?.body).toEqual({ reason: 'Thiếu mức lương', version: 'v1' }));
     });
 
     it('approves a pending job through the approve route — the step that makes it public', async () => {
@@ -67,6 +80,16 @@ describe('admin JobsTab', () => {
 
         expect(await screen.findByText('Tin tuyển dụng này đã được duyệt.')).toBeInTheDocument();
         expect(onChanged).toHaveBeenCalled();
+    });
+
+    it('offers no bulk selection in the read-only archive (FEAT-10 with FEAT-11)', async () => {
+        mockFetch({ 'GET /api/v1/admin/jobs': list([pending]) });
+        renderApp(<JobsTab stats={stats} onChanged={vi.fn()} version={0} />);
+
+        expect(await screen.findAllByRole('checkbox')).toHaveLength(2);
+        await userEvent.click(screen.getByRole('button', { name: 'Lưu trữ' }));
+        await waitFor(() => expect(screen.queryAllByRole('checkbox')).toHaveLength(0));
+        expect(screen.queryByRole('group', { name: 'Thao tác hàng loạt' })).not.toBeInTheDocument();
     });
 
     it('says how many applications a deletion keeps', async () => {

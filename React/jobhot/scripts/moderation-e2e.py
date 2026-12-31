@@ -72,7 +72,7 @@ class Site(SimpleHTTPRequestHandler):
         if self.path.startswith(("/api/", "/health")):
             return self._proxy()
         if not (DIST / urlsplit(self.path).path.lstrip("/")).is_file():
-            self.path = "/index.html"
+            self.path = "/app-shell.html"
         return super().do_GET()
 
     do_POST = do_PUT = do_PATCH = do_DELETE = _proxy
@@ -117,13 +117,28 @@ def start_api(scratch):
     sys.exit("the API did not start:\n" + (Path(scratch) / "api.log").read_text(encoding="utf-8")[-4000:])
 
 
-def register(api, role, name, **extra):
-    email = f"{role}-{TOKEN}@example.com"
+def register(api, role, name, tag="", **extra):
+    email = f"{role}{tag}-{TOKEN}@example.com"
     body = {"fullName": name, "email": email, "password": PASSWORD, "role": role, "acceptTerms": True, "industry": "Công nghệ thông tin", **extra}
     request = urllib.request.Request(api + "/api/v1/auth/register", json.dumps(body).encode(), {"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=30) as answer:
         assert answer.status == 201, f"register {role}: {answer.status}"
     return email
+
+
+def call(api, method, path, body=None, token=None):
+    """One JSON request straight to the API, for setting a test up. A refusal raises."""
+    headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}
+    request = urllib.request.Request(api + "/api/v1" + path, None if body is None else json.dumps(body).encode(), headers, method=method)
+    with urllib.request.urlopen(request, timeout=30) as answer:
+        return json.loads(answer.read() or "{}")
+
+
+def complete_company(api, email, company):
+    """A posting needs the company's name, address and description; registration only takes the name. Returns a token for the employer."""
+    token = call(api, "POST", "/auth/login", {"email": email, "password": PASSWORD})["accessToken"]
+    call(api, "PUT", "/employer/company", {"company": company, "email": email, "address": "1 Tràng Tiền, Hà Nội", "bio": "Công ty dùng cho kiểm thử."}, token)
+    return token
 
 
 def step(text):
@@ -241,6 +256,7 @@ def main():
             base = f"http://localhost:{server.server_address[1]}"  # plain http: the API then uses its non-Secure session cookie
             seeker_name = f"Ứng viên {TOKEN}"
             employer = register(api, "employer", "Nhà tuyển dụng kiểm thử", company=f"Công ty Kiểm Duyệt {TOKEN}")
+            complete_company(api, employer, f"Công ty Kiểm Duyệt {TOKEN}")
             seeker = register(api, "user", seeker_name)
             run(base, admin_email, admin_password, employer, seeker, seeker_name, ROOT / "test-results/moderation")
             print("moderation-e2e: OK")

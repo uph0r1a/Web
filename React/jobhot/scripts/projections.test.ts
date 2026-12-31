@@ -17,6 +17,7 @@ const ALLOWED: Record<string, { count: number; why: string }> = {
     'EfAdminRepository.cs: var entity = await db.Categories.FirstOrDefaultAsync(': { count: 1, why: 'tracked entity that is then changed and saved' },
     'EfEmployerRepository.cs: var company = await db.Employers.FirstOrDefaultAsync(': { count: 1, why: 'tracked entity that is then changed and saved' },
     'EfEmployerRepository.cs: var entity = await OwnJobs(employerId).FirstOrDefaultAsync(': { count: 1, why: 'tracked entity that is then changed and saved' },
+    'EfFeedbackRepository.cs: return db.SiteRatings.FirstOrDefaultAsync(': { count: 1, why: 'tracked entity that is then changed and saved' },
 };
 
 const statements = readdirSync(dir)

@@ -1,3 +1,4 @@
+import i18n from '../../i18n';
 import { forwardRef, useId, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
 import { ChevronDown, Check } from 'lucide-react';
 import { cx } from '../../lib/format';
@@ -39,12 +40,12 @@ export const Field = ({ label, hint, error, required, optional, className, child
                 <label htmlFor={id} className="text-sm font-semibold text-ink">
                     {label}
                     {required && <span className="text-danger" aria-hidden="true"> *</span>}
-                    {optional && <span className="font-normal text-muted"> (tuỳ chọn)</span>}
+                    {optional && <span className="font-normal text-muted">{' '}{i18n.t('(tuỳ chọn)')}</span>}
                 </label>
             )}
             {children({ id, 'aria-describedby': describedBy, 'aria-invalid': error ? true : undefined, 'aria-required': required || undefined })}
             {hint && !error && <p id={`${id}-hint`} className="text-[13px] text-muted">{hint}</p>}
-            {error && <p id={`${id}-error`} role="alert" className="text-[13px] font-medium text-danger">{error}</p>}
+            {error && <p id={`${id}-error`} role="alert" className="text-[13px] font-medium text-danger">{i18n.t(error)}</p>}
         </div>
     );
 };
@@ -111,7 +112,7 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(({ label, er
                 </span>
                 <span>{label}</span>
             </label>
-            {error && <p id={errorId} role="alert" className="mt-1 text-[13px] font-medium text-danger">{error}</p>}
+            {error && <p id={errorId} role="alert" className="mt-1 text-[13px] font-medium text-danger">{i18n.t(error)}</p>}
         </div>
     );
 });

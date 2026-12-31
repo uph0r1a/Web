@@ -260,6 +260,19 @@ export const SCREENS: Screen[] = [
         ],
     },
     {
+        id: 'notifications',
+        group: 'Seeker dashboard',
+        name: 'Thông báo',
+        routes: ['/notifications'],
+        chrome: 'public',
+        body: [
+            title('Thông báo'),
+            cols([3, 2], [text('2 chưa đọc')], [button('Đánh dấu tất cả đã đọc')]),
+            card(head('Đơn ứng tuyển “Kế toán” có cập nhật'), text('Trạng thái: Phỏng vấn.'), chips('Mới')),
+            card(head('Đã gửi đơn ứng tuyển “Kế toán”'), text('Đơn đã được gửi tới Công ty.')),
+        ],
+    },
+    {
         id: 'seeker-saved',
         group: 'Seeker dashboard',
         name: 'Việc làm đã lưu',

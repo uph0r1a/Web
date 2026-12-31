@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { companySchema, MAX_CV_SIZE, profileSchema, userEditSchema } from './formSchemas';
 import { fieldErrors } from './zod';
 
-const company = { name: 'Công ty A', website: '', email: '', phone: '', address: 'Hà Nội', description: 'Mô tả' };
+const company = { name: 'Công ty A', website: '', email: '', phone: '', address: 'Hà Nội', description: 'Mô tả', taxCode: '' };
 const profile = { name: 'An', email: '', phone: '', address: '', position: '', cvSize: 0 };
 
 describe('form schemas (TS-08)', () => {

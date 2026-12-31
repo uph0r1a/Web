@@ -4,6 +4,7 @@ using JobHot.Application.Account;
 using JobHot.Application.Auth;
 using JobHot.Application.Common;
 using JobHot.Domain;
+using Microsoft.Extensions.Options;
 
 namespace JobHot.Api.Infrastructure;
 
@@ -63,6 +64,14 @@ public sealed class RequireRoleFilter(UserRole[] roles) : IEndpointFilter
         if (!result.IsSuccess) return ErrorResults.Problem(result.Error);
 
         var live = await http.RequestServices.GetRequiredService<AccountService>().IsSessionLiveAsync(id, http.User.GetSessionId(), http.RequestAborted);
-        return live ? await next(context) : ErrorResults.Problem(new Error(ErrorKind.Unauthorized, "auth.session_revoked", "Phiên đăng nhập đã kết thúc. Vui lòng đăng nhập lại."));
+        if (!live) return ErrorResults.Problem(new Error(ErrorKind.Unauthorized, "auth.session_revoked", "Phiên đăng nhập đã kết thúc. Vui lòng đăng nhập lại."));
+
+        // FEAT-18: administration needs two-step sign-in. The account's own routes (any role) stay open, so it can be set up.
+        if (result.Value.Role == UserRole.Admin && roles.Contains(UserRole.Admin)
+            && http.RequestServices.GetRequiredService<IOptions<AuthOptions>>().Value.RequireAdminTwoFactor
+            && !await http.RequestServices.GetRequiredService<TwoFactorService>().IsEnabledAsync(id, http.RequestAborted))
+            return ErrorResults.Problem(new Error(ErrorKind.Forbidden, "auth.two_factor_setup_required", "Hãy bật xác thực 2 bước để dùng trang quản trị."));
+
+        return await next(context);
     }
 }

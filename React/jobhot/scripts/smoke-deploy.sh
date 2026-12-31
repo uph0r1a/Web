@@ -3,6 +3,8 @@
 #   1. /                 answers with the app shell (an HTML page with the root element)
 #   2. /api/v1/jobs      answers with JSON that has a job list shape
 #   2b. deep link         /jobs answers with the app shell too (the SPA fallback; a refresh on a client-side route must not 404)
+#   2c. bots             (FEAT-35) a link-preview bot gets the server page for a live job (with its structured data) and 404 for an unknown one; a browser
+#                        gets the app. The live-job part is skipped while no job is open. SMOKE_CLOSED_JOB_ID=<id> also checks that a closed job is 410.
 #   3. security headers  the shell carries X-Content-Type-Options and a Content-Security-Policy
 #   4. login             (only when SMOKE_EMAIL and SMOKE_PASSWORD are set) a STAGING-ONLY account signs in, then GET /api/v1/me/recommended-jobs answers 200.
 #                        SMOKE_CREATE=1 seeds that account through the public sign-up when the first sign-in is refused (only for an address ending in
@@ -39,6 +41,22 @@ else
   grep -q '[\[{]' <<<"$jobs" || fail "/api/v1/jobs did not return JSON"
 fi
 pass "/api/v1/jobs returns a job list"
+
+BOT='facebookexternalhit/1.1'
+status_for_bot() { curl -sS "${RETRY[@]}" -o /dev/null -w '%{http_code}' -A "$BOT" "$BASE$1"; }
+[[ "$(status_for_bot /jobs/2147483647)" == 404 ]] || fail "a bot asking for an unknown job did not get 404: bot routing (FEAT-35) is not in place"
+job_id="$(python3 -c 'import json,sys; d=json.load(sys.stdin); items=d if isinstance(d,list) else d.get("items",[]); print(items[0]["id"] if items else "")' <<<"$jobs" 2>/dev/null)"
+if [[ -n "$job_id" ]]; then
+  curl -fsS "${RETRY[@]}" -A "$BOT" "$BASE/jobs/$job_id" | grep -q 'application/ld+json' || fail "a bot did not get the server page for job $job_id"
+  if curl -fsS "${RETRY[@]}" -A 'Mozilla/5.0' "$BASE/jobs/$job_id" | grep -q 'application/ld+json'; then fail "a browser got the bot page for job $job_id"; fi
+  pass "job $job_id: bots get the server page, browsers the app"
+else
+  echo "smoke skipped: live job page (no open job)"
+fi
+if [[ -n "${SMOKE_CLOSED_JOB_ID:-}" ]]; then
+  [[ "$(status_for_bot "/jobs/$SMOKE_CLOSED_JOB_ID")" == 410 ]] || fail "the closed job $SMOKE_CLOSED_JOB_ID did not answer a bot with 410"
+  pass "a closed job answers a bot with 410"
+fi
 
 if [[ -n "${SMOKE_EMAIL:-}" && -n "${SMOKE_PASSWORD:-}" ]]; then
   body="$(python3 -c 'import json,os; print(json.dumps({"email":os.environ["SMOKE_EMAIL"],"password":os.environ["SMOKE_PASSWORD"]}))')" || fail "cannot build the login body (python3 is needed)"

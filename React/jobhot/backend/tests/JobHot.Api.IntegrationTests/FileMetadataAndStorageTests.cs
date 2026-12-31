@@ -160,7 +160,7 @@ public sealed class FileMetadataAndStorageTests(DatabaseFixture database)
             description = "Acceptance case for file metadata and storage.",
             location = "Hà Nội",
             workType = "Full-time",
-            level = "Junior",
+            level = "Nhân viên",
             categoryId = 1,
             quantity = 1,
             deadline,

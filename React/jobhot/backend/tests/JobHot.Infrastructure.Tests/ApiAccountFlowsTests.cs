@@ -108,7 +108,7 @@ public sealed class ApiAccountFlowsTests
             var categoryId = await admin.AddCategoryAsync("DEP-06 " + token, "🧪", ct);
             Assert.NotNull(categoryId);
             Assert.Equal(AdminOutcome.Done, await admin.UpdateCategoryAsync(categoryId.Value, "DEP-06 " + token + " b", "🧪", ct));
-            Assert.Equal(AdminOutcome.Done, await admin.DeleteCategoryAsync(categoryId.Value, ct));
+            Assert.Equal(AdminOutcome.Done, await admin.DeleteCategoryAsync(categoryId.Value, null, ct));
             await new EfAuditLog(db).RecordAsync(new AuditEntry(1, "dep06." + token, "job", jobId, "DEP-06 job", null, now), ct);
             Assert.Equal(AdminOutcome.Done, await admin.DeleteJobAsync(jobId, ct));
             Assert.Equal(AdminOutcome.Done, await admin.DeleteUserAsync(employerId.Value, ct)); // closes postings and deletes inside its own transaction

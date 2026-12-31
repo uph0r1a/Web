@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 import { useCallback, useEffect, useState } from 'react';
 import { rest } from '../lib/api';
 import type { z } from '../lib/zod';
@@ -44,7 +45,7 @@ export const useRest = <T>(path: string | null, schema: z.ZodMiniType<T>, query?
             setSettled((previous) => ({
                 key: requestKey,
                 data: result.ok ? result.data : previous?.data,
-                error: result.ok ? '' : result.message || 'Không tải được dữ liệu.',
+                error: result.ok ? '' : result.message || i18n.t('Không tải được dữ liệu.'),
             }));
         });
 

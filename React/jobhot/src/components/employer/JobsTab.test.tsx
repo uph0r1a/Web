@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import JobsTab from './JobsTab';
 import { mockFetch, problem } from '../../test/fetchMock';
 import { renderApp } from '../../test/render';
+import { MemoryRouter } from 'react-router-dom';
+import AppProviders from '../../providers/AppProviders';
 import type { EmployerJobSummary } from '../../types/rest';
 
 const job = (overrides: Partial<EmployerJobSummary>): EmployerJobSummary => ({
@@ -118,6 +120,10 @@ describe('employer JobsTab', () => {
             ...{ description: 'Mô tả', requirements: null, benefits: null, responsibilities: null, quantity: null, gender: null, experience: null },
             ...{ categoryId: null, categoryName: null, categoryIcon: null, applicants: 4, deadline: '2020-01-01', createdAt: null },
             companyInfo: { website: null, size: null, field: null, address: null, description: null },
+            companyVerified: false,
+            requiresCv: false,
+            isOpen: true,
+            daysLeft: null,
         };
         const calls = mockFetch({
             'GET /api/v1/employer/jobs': page([job({ status: 'closed' })]),
@@ -132,5 +138,53 @@ describe('employer JobsTab', () => {
         expect(within(dialog).getByLabelText(/Tiêu đề công việc/)).toHaveValue('Frontend Dev');
         expect(within(dialog).getByLabelText(/Hạn nộp hồ sơ/)).toHaveValue('');
         expect(calls.filter((call) => call.method !== 'GET')).toHaveLength(0);
+    });
+
+    // NEW-174: rows of an earlier answer must not pass for the answer to what is selected now.
+    const failing = () => problem(500, 'Máy chủ gặp lỗi.', 'server.error');
+
+    it('clears the old rows and offers a retry when a changed filter fails to load', async () => {
+        let closedWorks = false;
+        mockFetch({
+            'GET /api/v1/employer/jobs': ({ query }) => (query.get('status') !== 'closed' ? page([job({})]) : closedWorks ? page([job({ id: 2, title: 'Tin đã đóng', status: 'closed' })]) : failing()),
+        });
+        renderApp(<JobsTab onChanged={() => undefined} version={0} />);
+        await screen.findByText('Frontend Dev');
+
+        await userEvent.click(screen.getByRole('button', { name: 'Đã đóng' }));
+
+        expect(await screen.findByText('Máy chủ gặp lỗi.')).toBeInTheDocument();
+        expect(screen.queryByText('Frontend Dev')).not.toBeInTheDocument();
+        expect(screen.queryByText('1 tin tuyển dụng')).not.toBeInTheDocument();
+
+        closedWorks = true;
+        await userEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+        expect(await screen.findByText('Tin đã đóng')).toBeInTheDocument();
+        expect(screen.queryByText('Máy chủ gặp lỗi.')).not.toBeInTheDocument();
+    });
+
+    it('keeps the rows but says they are old when the same filter fails to refresh', async () => {
+        let broken = false;
+        mockFetch({ 'GET /api/v1/employer/jobs': () => (broken ? failing() : page([job({})])) });
+        const view = (version: number) => (
+            <MemoryRouter>
+                <AppProviders>
+                    <JobsTab onChanged={() => undefined} version={version} />
+                </AppProviders>
+            </MemoryRouter>
+        );
+        const { rerender } = render(view(0));
+        await screen.findByText('Frontend Dev');
+
+        broken = true;
+        rerender(view(1));
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('Danh sách dưới đây có thể đã cũ');
+        expect(screen.getByRole('alert')).toHaveTextContent('Máy chủ gặp lỗi.');
+        expect(screen.getByText('Frontend Dev')).toBeInTheDocument();
+
+        broken = false;
+        await userEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+        await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
     });
 });

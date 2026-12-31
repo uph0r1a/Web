@@ -59,3 +59,18 @@ it('API-01: a link to a conversation that is not on the first page still finds i
     await waitFor(() => expect(request).toHaveBeenCalledWith('?page=2&pageSize=50', undefined, schemas.paged(schemas.thread)));
     expect(await screen.findByRole('button', { name: /Contact 3/ })).toBeInTheDocument();
 });
+
+it('NEW-236: the history of a deleted posting is shown without a composer or a job link', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const request = vi
+        .fn()
+        .mockImplementation(async (path: string) =>
+            path.startsWith('?') ? { items: [{ ...thread(1), readOnly: true }], total: 1 } : [{ id: 5, body: 'Lịch cũ', sentAt: '2026-12-01T02:00:00Z', mine: false, seen: true }],
+        );
+    render(<Inbox request={request} initial={1} />);
+
+    expect(await screen.findByText('Lịch cũ')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Tin tuyển dụng đã bị gỡ nên không thể gửi thêm tin nhắn.');
+    expect(screen.queryByRole('textbox', { name: 'Tin nhắn' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Xem tin' })).toBeNull();
+});

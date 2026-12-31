@@ -1,5 +1,6 @@
+import i18n, { englishEnabled, errorMessage } from '../i18n';
 import { paged } from './apiSchemas';
-import { CLIENT_HEADERS, clearSession, getSession } from './auth';
+import { CLIENT_HEADERS, expireSession, getSession } from './auth';
 import { announceMaintenance } from './maintenance';
 import { REST_URL } from './config';
 import { reportError } from './errorReporting';
@@ -47,20 +48,24 @@ interface Problem {
     code?: string;
 }
 
+// NEW-124: what the user types is sent precomposed; the server does the same for any other client. Secrets go as typed.
+const SECRET = /password|token|secret|otp|code$|^auth$|p256dh|endpoint|credential|signature/i;
+export const nfcReplacer = (key: string, value: unknown): unknown => (typeof value === 'string' && !SECRET.test(key) ? value.normalize('NFC') : value);
+
 const restQuery = (query: Record<string, QueryValue> = {}): string => {
     const parts = Object.entries(query)
         .filter(([, value]) => value !== undefined && value !== null && value !== '')
-        .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
+        .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(nfcReplacer(key, String(value))))}`);
 
     return parts.length > 0 ? `?${parts.join('&')}` : '';
 };
 
 const statusMessage = (status: number): string => {
-    if (status === 401) return 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.';
-    if (status === 403) return 'Bạn không có quyền thực hiện thao tác này.';
-    if (status === 503) return 'JobHot đang bảo trì. Vui lòng quay lại sau ít phút.';
-    if (status === 429) return 'Bạn thao tác quá nhanh. Vui lòng thử lại sau ít phút.';
-    return EMPTY_BODY_MESSAGE;
+    if (status === 401) return i18n.t('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+    if (status === 403) return i18n.t('Bạn không có quyền thực hiện thao tác này.');
+    if (status === 503) return i18n.t('JobHot đang bảo trì. Vui lòng quay lại sau ít phút.');
+    if (status === 429) return i18n.t('Bạn thao tác quá nhanh. Vui lòng thử lại sau ít phút.');
+    return i18n.t(EMPTY_BODY_MESSAGE);
 };
 
 /**
@@ -71,6 +76,8 @@ const statusMessage = (status: number): string => {
 export const rest = async <T = unknown>(path: string, { method = 'GET', query, body, auth = true, signal, schema }: RestOptions<T> = {}): Promise<RestResult<T>> => {
     // The session is an HttpOnly cookie the browser attaches (SEC-10); X-JobHot-Client selects it on the API and doubles as the CSRF header.
     const headers: Record<string, string> = { Accept: 'application/json', ...CLIENT_HEADERS };
+    // FEAT-24: the server writes to a guest (sign-up, password reset) in the language of the screen.
+    if (englishEnabled) headers['Accept-Language'] = i18n.language;
     const hadSession = auth && getSession().isLoggedIn;
 
     // A FormData body is a file upload (API-06): the browser writes multipart/form-data and its boundary itself.
@@ -79,33 +86,33 @@ export const rest = async <T = unknown>(path: string, { method = 'GET', query, b
 
     try {
         const init: RequestInit = { method, headers, credentials: 'include' };
-        if (body !== undefined) init.body = form ?? JSON.stringify(body);
+        if (body !== undefined) init.body = form ?? JSON.stringify(body, nfcReplacer);
         if (signal) init.signal = signal;
 
         const response = await fetch(`${REST}${path}${restQuery(query)}`, init);
         const text = await response.text();
 
-        let json: unknown = null;
-        if (text) {
-            try {
-                json = JSON.parse(text);
-            } catch {
-                json = null;
-            }
+        let json: unknown;
+        try {
+            json = JSON.parse(text);
+        } catch {
+            // Left undefined: no body, or one that is not JSON.
         }
 
-        if (response.status === 401 && hadSession) clearSession();
+        if (response.status === 401 && hadSession) expireSession();
         if (response.status === 503) announceMaintenance();
 
         if (response.ok) {
             let data = (json ?? undefined) as T | undefined;
-            if (schema) {
-                const checked = schema.safeParse(json);
-                if (!checked.success) {
+            // NEW-162: a page from the SPA fallback is not a success. Only 201, 202 and 204 are sent without a body.
+            const unread = json === undefined && (text || response.status === 200);
+            if (schema || unread) {
+                const checked = unread ? undefined : schema!.safeParse(json);
+                if (!checked?.success) {
                     // Names the route and field only, never a value: the report must not carry personal data.
-                    const where = checked.error.issues[0]?.path.join('.') || 'body';
+                    const where = checked?.error.issues[0]?.path.join('.') || 'body';
                     reportError(new Error(`invalid response: ${method} ${path.replace(/\d+/g, ':id')} at ${where}`));
-                    return { ok: false, data: undefined, message: INVALID_MESSAGE, code: 'response.invalid', status: response.status, networkError: false, aborted: false };
+                    return { ok: false, data: undefined, message: i18n.t(INVALID_MESSAGE), code: 'response.invalid', status: response.status, networkError: false, aborted: false };
                 }
                 data = checked.data;
             }
@@ -116,7 +123,7 @@ export const rest = async <T = unknown>(path: string, { method = 'GET', query, b
         return {
             ok: false,
             data: undefined,
-            message: problem.detail || statusMessage(response.status),
+            message: errorMessage(problem.code, problem.detail || statusMessage(response.status)),
             code: problem.code,
             status: response.status,
             networkError: false,
@@ -125,7 +132,7 @@ export const rest = async <T = unknown>(path: string, { method = 'GET', query, b
     } catch (error) {
         const aborted = error instanceof DOMException && error.name === 'AbortError';
 
-        return { ok: false, data: undefined, message: aborted ? undefined : NETWORK_MESSAGE, code: undefined, status: 0, networkError: true, aborted };
+        return { ok: false, data: undefined, message: aborted ? undefined : i18n.t(NETWORK_MESSAGE), code: undefined, status: 0, networkError: true, aborted };
     }
 };
 
@@ -178,7 +185,7 @@ export const restDownload = async (path: string, signal?: AbortSignal): Promise<
         if (signal) init.signal = signal;
 
         const response = await fetch(`${REST}${path}`, init);
-        if (response.status === 401 && hadSession) clearSession();
+        if (response.status === 401 && hadSession) expireSession();
         if (response.status === 503) announceMaintenance();
 
         if (!response.ok) {
@@ -204,7 +211,7 @@ export const restDownload = async (path: string, signal?: AbortSignal): Promise<
 
         return { ok: true, blob: await response.blob(), fileName, message: undefined };
     } catch {
-        return { ok: false, blob: undefined, fileName: undefined, message: NETWORK_MESSAGE };
+        return { ok: false, blob: undefined, fileName: undefined, message: i18n.t(NETWORK_MESSAGE) };
     }
 };
 

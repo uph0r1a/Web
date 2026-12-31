@@ -1,3 +1,4 @@
+import i18n from '../../i18n';
 import { useId } from 'react';
 import { Extension, InputRule } from '@tiptap/core';
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
@@ -70,13 +71,13 @@ const RichTextField = ({ label, value, onChange, lines = false, required, error,
     });
 
     const tools = [
-        { name: 'In đậm', icon: BoldIcon, on: active?.bold, run: () => editor?.chain().focus().toggleMark('bold').run() },
-        { name: 'In nghiêng', icon: ItalicIcon, on: active?.italic, run: () => editor?.chain().focus().toggleMark('italic').run() },
+        { name: i18n.t('In đậm'), icon: BoldIcon, on: active?.bold, run: () => editor?.chain().focus().toggleMark('bold').run() },
+        { name: i18n.t('In nghiêng'), icon: ItalicIcon, on: active?.italic, run: () => editor?.chain().focus().toggleMark('italic').run() },
         ...(lines
             ? []
             : [
-                  { name: 'Danh sách dấu đầu dòng', icon: List, on: active?.bulletList, run: () => editor?.chain().focus().toggleList('bulletList', 'listItem').run() },
-                  { name: 'Danh sách đánh số', icon: ListOrdered, on: active?.orderedList, run: () => editor?.chain().focus().toggleList('orderedList', 'listItem').run() },
+                  { name: i18n.t('Danh sách dấu đầu dòng'), icon: List, on: active?.bulletList, run: () => editor?.chain().focus().toggleList('bulletList', 'listItem').run() },
+                  { name: i18n.t('Danh sách đánh số'), icon: ListOrdered, on: active?.orderedList, run: () => editor?.chain().focus().toggleList('orderedList', 'listItem').run() },
               ]),
     ];
 
@@ -92,11 +93,11 @@ const RichTextField = ({ label, value, onChange, lines = false, required, error,
                         *
                     </span>
                 ) : (
-                    <span className="font-normal text-muted"> (tuỳ chọn)</span>
+                    <span className="font-normal text-muted"> {i18n.t('(tuỳ chọn)')}</span>
                 )}
             </span>
             <div className={cx('rounded-control border bg-surface', error ? 'border-danger' : 'border-line-strong')}>
-                <div role="group" aria-label="Định dạng" className="flex flex-wrap gap-1 border-b border-line px-1">
+                <div role="group" aria-label={i18n.t('Định dạng')} className="flex flex-wrap gap-1 border-b border-line px-1">
                     {tools.map(({ name, icon: Icon, on, run }) => (
                         // Keeping the pointer from taking focus keeps the text selected while the button is pressed.
                         <button key={name} type="button" title={name} aria-label={name} aria-pressed={!!on} onMouseDown={(event) => event.preventDefault()} onClick={run} className={TOOL}>

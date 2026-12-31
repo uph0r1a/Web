@@ -76,6 +76,7 @@ public sealed class ProfileFilesTests
 
     private sealed class ProfileUsers : IUserRepository
     {
+    public Task<bool> SetLanguageAsync(int id, string language, CancellationToken ct) => Task.FromResult(id > 0);
         public List<NewStoredFile> Attached { get; } = [];
 
         public bool AttachResult { get; set; } = true;
@@ -104,6 +105,8 @@ public sealed class ProfileFilesTests
         public Task<int?> CreateAsync(NewUser user, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<AccountState?> GetAccountStateAsync(int id, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<SuspendAdminOutcome> SuspendAdminAsync(int id, DateTime nowUtc, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<bool> SetPasswordAsync(string email, string passwordHash, DateTime changedAtUtc, CancellationToken ct) => throw new NotSupportedException();
 

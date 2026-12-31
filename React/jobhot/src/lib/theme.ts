@@ -59,4 +59,4 @@ const subscribe = (listener: () => void) => {
     };
 };
 
-export const useTheme = (): ThemeChoice => useSyncExternalStore(subscribe, readTheme);
+export const useTheme = (): ThemeChoice => useSyncExternalStore(subscribe, readTheme, () => 'system');

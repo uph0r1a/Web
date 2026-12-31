@@ -105,6 +105,16 @@ export const clearSession = (): void => {
     publish();
 };
 
+/** FEAT-12: the server refused the session. Remembered so SessionWatcher can say why the person is signed out. */
+export const expireSession = (): void => {
+    try {
+        sessionStorage.setItem('jobhot.expired', '1');
+    } catch {
+        // Storage blocked: the person is still signed out, without the explanation.
+    }
+    clearSession();
+};
+
 /** Sign out: asks the API to clear the cookie (best effort: an unreachable server does not block it) and forgets the user here. */
 export const signOut = (): void => {
     if (typeof fetch === 'function') {
@@ -130,6 +140,7 @@ export const restoreSession = async (): Promise<void> => {
             const user = checked.success ? checked.data : undefined;
             profile = user ? { ...EMPTY, ...clean({ role: user.role, name: user.name, email: user.email, industry: user.industry, company: user.company, avatar: user.avatar }) } : EMPTY;
         } else {
+            if (response.status === 401) expireSession();
             profile = EMPTY;
         }
     } catch {

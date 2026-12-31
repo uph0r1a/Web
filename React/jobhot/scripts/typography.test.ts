@@ -68,9 +68,9 @@ describe('reading style for long text', () => {
     });
 
     it('no other component prints user-written long text without it', () => {
-        // The long free-text fields a person writes: the job description and company blurb, a contact message, a rating comment.
-        // (An applicant has no cover letter: the application has no such field.)
-        const files = ['src/components/employer/CandidateDialog.tsx', 'src/components/employer/CandidatesTab.tsx'];
-        for (const file of files) expect(read(file), file).not.toMatch(/\bcoverLetter\b|\.bio\b/);
+        // The long free-text fields a person writes: the job description and company blurb, a contact message, a rating comment,
+        // and an application's cover letter (FEAT-04).
+        expect(read('src/components/employer/CandidateDialog.tsx')).toMatch(/className="reading whitespace-pre-line text-sm">\{candidate\.coverLetter\}/);
+        expect(read('src/components/employer/CandidatesTab.tsx')).not.toMatch(/\bcoverLetter\b|\.bio\b/);
     });
 });

@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Button from './Button';
 import Dialog from './Dialog';
-import { Checkbox, TextField } from './Field';
+import { Checkbox, SelectField, TextArea, TextField } from './Field';
 import { ToastProvider, useToast } from './Toast';
 
 describe('shared primitives (DES-04)', () => {
@@ -16,12 +16,24 @@ describe('shared primitives (DES-04)', () => {
         expect(screen.getByRole('button', { name: 'Lưu' })).toBeDisabled();
     });
 
-    it('describes a field only by text that is on the page', () => {
-        render(<TextField label="Email" hint="Dùng email công ty." error="Email không hợp lệ." />);
-        const input = screen.getByLabelText('Email');
-        const ids = (input.getAttribute('aria-describedby') ?? '').split(' ');
-        expect(ids.map((id) => document.getElementById(id)?.textContent)).toEqual(['Email không hợp lệ.']);
-        expect(input).toHaveAttribute('aria-invalid', 'true');
+    // NEW-180: every id a control points at must exist, whichever of hint and error is showing
+    it.each([
+        ['input', TextField],
+        ['select', SelectField],
+        ['textarea', TextArea],
+    ] as const)('describes a %s only by text that is on the page', (_, Control) => {
+        const described = () =>
+            (screen.getByLabelText('Trường').getAttribute('aria-describedby') ?? '')
+                .split(' ')
+                .filter(Boolean)
+                .map((id) => document.getElementById(id)?.textContent);
+        const view = render(<Control label="Trường" hint="Gợi ý." />);
+        expect(described()).toEqual(['Gợi ý.']);
+        view.rerender(<Control label="Trường" hint="Gợi ý." error="Sai rồi." />);
+        expect(described()).toEqual(['Sai rồi.']);
+        expect(screen.getByLabelText('Trường')).toHaveAttribute('aria-invalid', 'true');
+        view.rerender(<Control label="Trường" />);
+        expect(screen.getByLabelText('Trường')).not.toHaveAttribute('aria-describedby');
     });
 
     it('wires a checkbox error to the box', () => {

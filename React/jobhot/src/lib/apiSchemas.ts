@@ -18,6 +18,8 @@ export const paged = <T extends z.ZodMiniType>(item: T): ReturnType<typeof page<
 
 export const job = api.jobDto;
 export const jobs = z.array(job);
+/** A row of a public list (NEW-108): the long text comes only with `jobDetail`. */
+export const jobSummary = api.jobSummaryDto;
 export const jobDetail = api.jobDetailDto;
 export const category = api.categoryDto;
 export const siteStats = api.statsDto;

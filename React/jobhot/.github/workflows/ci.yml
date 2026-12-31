@@ -30,6 +30,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run format:check
+      # Before the tests: some of them read dist/ and would otherwise be skipped here (NEW-240).
+      - run: npm run build
       - run: npm test
       # The logic of deploy/ops.sh (DEP-09) against a stand-in docker: guards, prod gates, release history, rollback.  No Docker host needed.
       - run: bash scripts/test-ops.sh
@@ -39,7 +41,6 @@ jobs:
       - run: bash scripts/test-ops-compose.sh
       # DEP-14: the smoke-test script against a local stand-in site (good site passes, each kind of broken site fails).
       - run: bash scripts/smoke-deploy.test.sh
-      - run: npm run build
       # The built app has to fit the Content-Security-Policy of deploy/Caddyfile (no inline script/style, no new external host): SEC-18, DEP-04.
       - run: node scripts/check-csp.ts
       # No console output or debugger statements in the production bundle (SEC-25, DEP-02).
@@ -68,6 +69,10 @@ jobs:
           tar xzf caddy.tgz caddy && sudo mv caddy /usr/local/bin/caddy && caddy version
       - run: python3 scripts/smoke-caddy.py
       - run: pip install playwright pillow && playwright install --with-deps chromium
+      # PRAC-17: login, search, apply and post-then-approve in the built app against a fake API.
+      - run: python3 scripts/flows-e2e.py
+        env:
+          REQUIRE_BROWSER: '1'
       # Opens every public route under the enforced production CSP and fails on any violation (DEP-04, SEC-18).
       - run: python3 scripts/csp-browser-check.py
         env:
@@ -213,6 +218,7 @@ jobs:
       - run: dotnet test backend/JobHot.slnx -c Release --no-build
         env:
           JOBHOT_TEST_DB: Server=127.0.0.1;Port=3306;Database=jobhot;User ID=jobhot_test;Password=ci-throwaway;CharSet=utf8mb4
+          JOBHOT_TEST_CONTAINERS: '1'
           JOBHOT_REQUIRE_TEST_DB: '1'
       # The real HTTP layer (routing, auth, rate limiting, legacy adapter) + Application services on in-memory repositories,
       # driven over HTTP by a Python script. Needs no database; the EF repositories are not covered by it.
@@ -272,11 +278,31 @@ jobs:
       - run: python3 scripts/moderation-e2e.py
         env:
           JOBHOT_TEST_DB: Server=127.0.0.1;Port=3306;Database=jobhot;User ID=jobhot_e2e;Password=ci-throwaway;CharSet=utf8mb4
+      # BUG-25: an employer's create, edit, close and delete survive a refresh.
+      - run: python3 scripts/employer-jobs-e2e.py
+        env:
+          JOBHOT_TEST_DB: Server=127.0.0.1;Port=3306;Database=jobhot;User ID=jobhot_e2e;Password=ci-throwaway;CharSet=utf8mb4
+      # BUG-26: two employers each see only their own postings.
+      - run: python3 scripts/employer-lists-e2e.py
+        env:
+          JOBHOT_TEST_DB: Server=127.0.0.1;Port=3306;Database=jobhot;User ID=jobhot_e2e;Password=ci-throwaway;CharSet=utf8mb4
+      # BUG-27, NEW-51: change an application status; the CV dialog has nothing fake and the CV downloads under a safe name.
+      - run: python3 scripts/applicants-e2e.py
+        env:
+          JOBHOT_TEST_DB: Server=127.0.0.1;Port=3306;Database=jobhot;User ID=jobhot_e2e;Password=ci-throwaway;CharSet=utf8mb4
+      # NEW-134: saves, an application, the profile with its CV and the Company tab survive a reload, with no 4xx or 5xx.
+      - run: python3 scripts/persistence-e2e.py
+        env:
+          JOBHOT_TEST_DB: Server=127.0.0.1;Port=3306;Database=jobhot;User ID=jobhot_e2e;Password=ci-throwaway;CharSet=utf8mb4
+      # BUG-35: a contact message reaches the administrator's inbox, without the sender's address.
+      - run: python3 scripts/feedback-e2e.py
+        env:
+          JOBHOT_TEST_DB: Server=127.0.0.1;Port=3306;Database=jobhot;User ID=jobhot_e2e;Password=ci-throwaway;CharSet=utf8mb4
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: moderation-screenshots
-          path: test-results/moderation
+          path: test-results/
           if-no-files-found: ignore
 
   design-sync:

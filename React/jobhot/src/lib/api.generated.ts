@@ -33,10 +33,26 @@ export const adminCategoryDto = z.object({
     icon: z.nullable(z.string()),
     createdAt: z.nullable(z.string()),
     jobCount: z.int(),
+    version: z.string(),
 });
 
 export const categoryCreatedDto = z.object({
     id: z.int(),
+});
+
+export const dayCount = z.object({
+    day: z.string(),
+    count: z.int(),
+});
+
+export const categoryCount = z.object({
+    name: z.string(),
+    jobs: z.int(),
+});
+
+export const insights = z.object({
+    applicationsPerDay: z.array(dayCount),
+    topCategories: z.array(categoryCount),
 });
 
 export const adminJobDto = z.object({
@@ -55,6 +71,8 @@ export const adminJobDto = z.object({
     categoryName: z.nullable(z.string()),
     categoryIcon: z.nullable(z.string()),
     rejectReason: z.nullable(z.string()),
+    screeningFlags: z.nullable(z.string()),
+    version: z.string(),
 });
 
 export const contactMessageDto = z.object({
@@ -81,6 +99,16 @@ export const ratingSummaryDto = z.object({
     distribution: z.array(z.int()),
 });
 
+export const reportDto = z.object({
+    id: z.int(),
+    jobId: z.int(),
+    title: z.string(),
+    company: z.string(),
+    reporterEmail: z.string(),
+    reason: z.string(),
+    createdAt: z.string(),
+});
+
 export const adminCategoryStatDto = z.object({
     name: z.string(),
     icon: z.nullable(z.string()),
@@ -97,6 +125,7 @@ export const adminStatsDto = z.object({
     totalCategories: z.int(),
     totalApplications: z.int(),
     categoryStats: z.array(adminCategoryStatDto),
+    openJobs: z.int(),
 });
 
 export const adminUserDto = z.object({
@@ -108,6 +137,11 @@ export const adminUserDto = z.object({
     company: z.nullable(z.string()),
     position: z.nullable(z.string()),
     createdAt: z.nullable(z.string()),
+    taxCode: z.nullable(z.string()),
+    website: z.nullable(z.string()),
+    verified: z.boolean(),
+    emailDomainMatch: z.boolean(),
+    version: z.string(),
 });
 
 export const userDto = z.object({
@@ -133,6 +167,7 @@ export const verifyOtpResponse = z.object({
 
 export const registerResponse = z.object({
     role: z.enum(['user', 'employer']),
+    warning: z.nullable(z.string()),
 });
 
 export const billingJob = z.object({
@@ -230,6 +265,14 @@ export const jobDto = z.object({
     salaryCurrency: z.string(),
     salaryNegotiable: z.boolean(),
     workMode: z.nullable(z.string()),
+    companyVerified: z.boolean(),
+    requiresCv: z.boolean(),
+    isOpen: z.boolean(),
+    daysLeft: z.nullable(z.int()),
+});
+
+export const verificationStatus = z.object({
+    required: z.boolean(),
 });
 
 export const applicantDto = z.object({
@@ -248,6 +291,13 @@ export const applicantDto = z.object({
     skills: z.nullable(z.string()),
     hasCv: z.boolean(),
     cvName: z.nullable(z.string()),
+    coverLetter: z.nullable(z.string()),
+    note: z.nullable(z.string()),
+});
+
+export const bulkStatusDto = z.object({
+    changed: z.int(),
+    skipped: z.int(),
 });
 
 export const employerCompanyDto = z.object({
@@ -260,6 +310,9 @@ export const employerCompanyDto = z.object({
     bio: z.nullable(z.string()),
     website: z.nullable(z.string()),
     companySize: z.nullable(z.string()),
+    taxCode: z.nullable(z.string()),
+    verified: z.boolean(),
+    logo: z.nullable(z.string()),
 });
 
 export const employerJobSummaryDto = z.object({
@@ -277,6 +330,16 @@ export const employerJobSummaryDto = z.object({
     rejectReason: z.nullable(z.string()),
 });
 
+export const openSeeker = z.object({
+    id: z.int(),
+    name: z.string(),
+    position: z.nullable(z.string()),
+    experience: z.nullable(z.string()),
+    industry: z.nullable(z.string()),
+    location: z.nullable(z.string()),
+    skills: z.nullable(z.string()),
+});
+
 export const employerSummaryDto = z.object({
     activeJobs: z.int(),
     pendingJobs: z.int(),
@@ -284,6 +347,83 @@ export const employerSummaryDto = z.object({
     totalApplicants: z.int(),
     newApplicants: z.int(),
     shortlistedApplicants: z.int(),
+});
+
+export const interview = z.object({
+    startsAtUtc: z.string(),
+    timeZone: z.string(),
+    durationMinutes: z.int(),
+    details: z.string(),
+    status: z.string(),
+    revision: z.int(),
+});
+
+export const interviewView = z.object({
+    open: z.boolean(),
+    interview: z.nullable(interview),
+    postingRemoved: z.boolean(),
+});
+
+export const jobSummaryDto = z.object({
+    id: z.int(),
+    title: z.string(),
+    company: z.string(),
+    logo: z.nullable(z.string()),
+    location: z.string(),
+    workType: z.string(),
+    level: z.string(),
+    salary: z.nullable(z.string()),
+    quantity: z.nullable(z.int()),
+    gender: z.nullable(z.string()),
+    experience: z.nullable(z.string()),
+    categoryId: z.nullable(z.int()),
+    categoryName: z.nullable(z.string()),
+    categoryIcon: z.nullable(z.string()),
+    applicants: z.nullable(z.int()),
+    deadline: z.nullable(z.string()),
+    status: z.enum(['pending', 'active', 'closed', 'rejected']),
+    createdAt: z.nullable(z.string()),
+    salaryMin: z.nullable(z.int()),
+    salaryMax: z.nullable(z.int()),
+    salaryCurrency: z.string(),
+    salaryNegotiable: z.boolean(),
+    workMode: z.nullable(z.string()),
+    companyVerified: z.boolean(),
+    requiresCv: z.boolean(),
+    isOpen: z.boolean(),
+    daysLeft: z.nullable(z.int()),
+});
+
+export const jobListPageDto = z.object({
+    items: z.array(jobSummaryDto),
+    page: z.int(),
+    pageSize: z.int(),
+    total: z.int(),
+    nextCursor: z.nullable(z.string()),
+});
+
+export const facetValue = z.object({
+    value: z.string(),
+    count: z.int(),
+});
+
+export const searchFacets = z.object({
+    type: z.array(facetValue),
+    level: z.array(facetValue),
+    category: z.array(facetValue),
+    mode: z.array(facetValue),
+    experience: z.array(facetValue),
+    company: z.array(facetValue),
+});
+
+export const jobSearchResponse = z.object({
+    items: z.array(jobSummaryDto),
+    page: z.int(),
+    pageSize: z.int(),
+    total: z.int(),
+    facets: searchFacets,
+    words: z.array(z.string()),
+    featuredIds: z.array(z.int()),
 });
 
 export const relatedJobDto = z.object({
@@ -299,8 +439,34 @@ export const jobDetailDto = z.object({
     relatedJobs: z.array(relatedJobDto),
 });
 
+export const jobOptionsDto = z.object({
+    workTypes: z.array(z.string()),
+    levels: z.array(z.string()),
+    locations: z.array(z.string()),
+    experiences: z.array(z.string()),
+});
+
+export const twoFactorStatusDto = z.object({
+    enabled: z.boolean(),
+    required: z.boolean(),
+    recoveryCodesLeft: z.int(),
+});
+
+export const recoveryCodesDto = z.object({
+    recoveryCodes: z.array(z.string()),
+});
+
+export const twoFactorSetupDto = z.object({
+    secret: z.string(),
+    uri: z.string(),
+});
+
 export const emailDto = z.object({
     email: z.string(),
+});
+
+export const linkedProvidersDto = z.object({
+    providers: z.array(z.string()),
 });
 
 export const sessionDto = z.object({
@@ -308,6 +474,11 @@ export const sessionDto = z.object({
     userAgent: z.string(),
     createdAt: z.string(),
     current: z.boolean(),
+});
+
+export const applicationEventDto = z.object({
+    status: z.enum(['new', 'reviewing', 'shortlisted', 'interview', 'hired', 'rejected', 'withdrawn']),
+    at: z.string(),
 });
 
 export const applicationDto = z.object({
@@ -320,6 +491,15 @@ export const applicationDto = z.object({
     location: z.string(),
     salary: z.nullable(z.string()),
     logo: z.nullable(z.string()),
+    closed: z.boolean(),
+    history: z.array(applicationEventDto),
+    unread: z.boolean(),
+    canMessage: z.boolean(),
+});
+
+export const consentStatus = z.object({
+    required: z.boolean(),
+    version: z.string(),
 });
 
 export const profileDto = z.object({
@@ -345,6 +525,41 @@ export const jobStateDto = z.object({
     saved: z.boolean(),
 });
 
+export const notification = z.object({
+    id: z.int(),
+    kind: z.string(),
+    subject: z.nullable(z.string()),
+    detail: z.nullable(z.string()),
+    refId: z.nullable(z.int()),
+    createdAt: z.string(),
+    read: z.boolean(),
+});
+
+export const notificationList = z.object({
+    items: z.array(notification),
+    page: z.int(),
+    pageSize: z.int(),
+    total: z.int(),
+    unread: z.int(),
+});
+
+export const openInput = z.object({
+    open: z.boolean(),
+});
+
+export const pushKeyDto = z.object({
+    publicKey: z.nullable(z.string()),
+});
+
+export const pushCheckDto = z.object({
+    subscribed: z.boolean(),
+});
+
+export const reminderPreferences = z.object({
+    deadlines: z.boolean(),
+    staleApplications: z.boolean(),
+});
+
 export const savedJobDto = z.object({
     jobId: z.int(),
     savedAt: z.nullable(z.string()),
@@ -356,6 +571,23 @@ export const savedJobDto = z.object({
     level: z.string(),
     logo: z.nullable(z.string()),
     deadline: z.nullable(z.string()),
+    listId: z.nullable(z.int()),
+    daysLeft: z.nullable(z.int()),
+});
+
+export const savedList = z.object({
+    id: z.int(),
+    name: z.string(),
+    count: z.int(),
+});
+
+export const savedLists = z.object({
+    lists: z.array(savedList),
+    unsorted: z.int(),
+});
+
+export const createdList = z.object({
+    id: z.int(),
 });
 
 export const savedSearchDto = z.object({
@@ -374,6 +606,7 @@ export const conversation = z.object({
     preview: z.nullable(z.string()),
     lastAt: z.nullable(z.string()),
     unread: z.int(),
+    readOnly: z.boolean(),
 });
 
 export const chatMessage = z.object({
@@ -402,6 +635,7 @@ export const statsDto = z.object({
 export interface CategoryBody {
     name?: string | null;
     icon?: string | null;
+    version?: string | null;
 }
 
 export interface AdminJobBody {
@@ -410,10 +644,12 @@ export interface AdminJobBody {
     company?: string | null;
     location?: string | null;
     salary?: string | null;
+    version?: string | null;
 }
 
 export interface RejectJobBody {
     reason?: string | null;
+    version?: string | null;
 }
 
 export interface ContactStatusBody {
@@ -429,6 +665,12 @@ export interface AdminUserBody {
     email?: string | null;
     role?: string | null;
     status?: string | null;
+    version?: string | null;
+}
+
+export interface EmployerVerificationBody {
+    verified: boolean;
+    company?: string | null;
 }
 
 export interface UnsubscribeInput {
@@ -436,10 +678,23 @@ export interface UnsubscribeInput {
     token?: string | null;
 }
 
+export interface SecondStepBody {
+    code?: string | null;
+}
+
+export interface SignUpEmailBody {
+    email?: string | null;
+}
+
+export interface SignUpConfirmBody {
+    token?: string | null;
+}
+
 export interface LoginRequest {
     email?: string | null;
     password?: string | null;
     rememberMe?: boolean | null;
+    code?: string | null;
 }
 
 export interface ForgotPasswordBody {
@@ -455,6 +710,10 @@ export interface ResetPasswordBody {
 export interface VerifyOtpBody {
     email?: string | null;
     otp?: string | null;
+}
+
+export interface RefreshBody {
+    rememberMe: boolean;
 }
 
 export interface RegisterBody {
@@ -476,6 +735,10 @@ export interface RegisterForm {
     company?: string | null;
     avatar?: Blob | null;
     acceptTerms?: boolean;
+}
+
+export interface ConfirmBody {
+    token?: string | null;
 }
 
 export interface FeatureInput {
@@ -507,8 +770,22 @@ export interface ContactBody {
     message?: string | null;
 }
 
+export interface BulkStatusBody {
+    ids?: Array<number> | null;
+    status?: string | null;
+}
+
 export interface StatusBody {
     status?: string | null;
+}
+
+export interface CandidateEmailBody {
+    subject?: string | null;
+    message?: string | null;
+}
+
+export interface ApplicationNoteBody {
+    note?: string | null;
 }
 
 export interface CompanyBody {
@@ -520,6 +797,11 @@ export interface CompanyBody {
     companySize?: string | null;
     industry?: string | null;
     bio?: string | null;
+    taxCode?: string | null;
+}
+
+export interface FileUploadForm {
+    file: Blob;
 }
 
 export interface EmployerJobBody {
@@ -542,6 +824,45 @@ export interface EmployerJobBody {
     salaryCurrency?: string | null;
     salaryNegotiable?: boolean;
     workMode?: string | null;
+    requiresCv?: boolean | null;
+}
+
+export interface ContactInput {
+    message?: string | null;
+}
+
+export interface ProposeInterview {
+    localStart?: string | null;
+    timeZone?: string | null;
+    durationMinutes: number;
+    details?: string | null;
+    revision: number;
+}
+
+export interface InterviewResponse {
+    revision: number;
+    accept: boolean;
+}
+
+export interface ApplyBody {
+    coverLetter?: string | null;
+}
+
+export interface ReportBody {
+    reason?: string | null;
+}
+
+export interface TwoFactorDisableBody {
+    password?: string | null;
+    code?: string | null;
+}
+
+export interface TwoFactorEnableBody {
+    code?: string | null;
+}
+
+export interface TwoFactorSetupBody {
+    password?: string | null;
 }
 
 export interface DeleteAccountBody {
@@ -557,14 +878,30 @@ export interface ConfirmEmailBody {
     code?: string | null;
 }
 
+export interface LanguageBody {
+    language?: string | null;
+}
+
 export interface ChangePasswordBody {
     currentPassword?: string | null;
     newPassword?: string | null;
     rememberMe?: boolean;
 }
 
-export interface FileUploadForm {
-    file: Blob;
+export interface SeenBody {
+    ids?: Array<number> | null;
+}
+
+export interface ConsentInput {
+    version?: string | null;
+}
+
+export interface ReadInput {
+    ids?: Array<number> | null;
+}
+
+export interface OpenInput {
+    open: boolean;
 }
 
 export interface UpdateProfileBody {
@@ -579,6 +916,30 @@ export interface UpdateProfileBody {
     skills?: string | null;
     industry?: string | null;
     bio?: string | null;
+    education?: string | null;
+}
+
+export interface SubscriptionInput {
+    endpoint?: string | null;
+    p256dh?: string | null;
+    auth?: string | null;
+}
+
+export interface EndpointInput {
+    endpoint?: string | null;
+}
+
+export interface ReminderPreferences {
+    deadlines: boolean;
+    staleApplications: boolean;
+}
+
+export interface ListName {
+    name?: string | null;
+}
+
+export interface ListChoice {
+    listId?: number | null;
 }
 
 export interface SavedSearchInput {
@@ -598,4 +959,5 @@ export interface Compose {
 export interface RatingBody {
     rating: number;
     comment?: string | null;
+    submissionId?: string | null;
 }

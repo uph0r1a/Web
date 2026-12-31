@@ -11,5 +11,6 @@ export default function useMediaQuery(query: string): boolean {
             return () => list?.removeEventListener('change', notify);
         },
         () => matcher(query)?.matches ?? false,
+        () => false, // FEAT-33: the prerender step has no screen
     );
 }

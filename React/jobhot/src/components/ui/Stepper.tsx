@@ -1,3 +1,4 @@
+import i18n from '../../i18n';
 import { Check } from 'lucide-react';
 import { cn } from '../../lib/cn';
 
@@ -17,7 +18,7 @@ const Stepper = ({ label, steps, current }: { label: string; steps: readonly str
                 </span>
                 <span className={index === current ? 'font-bold' : 'text-muted'}>
                     {step}
-                    {index < current && <span className="sr-only"> (đã xong)</span>}
+                    {index < current && <span className="sr-only"> {i18n.t('(đã xong)')}</span>}
                 </span>
             </li>
         ))}

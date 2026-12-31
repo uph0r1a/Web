@@ -22,6 +22,8 @@ const job = {
     categoryName: null,
     categoryIcon: null,
     rejectReason: null,
+    screeningFlags: null,
+    version: 'v1',
 };
 
 describe('admin console (UI-13)', () => {

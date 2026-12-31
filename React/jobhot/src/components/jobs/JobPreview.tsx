@@ -1,3 +1,4 @@
+import i18n from '../../i18n';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import CompanyAvatar from '../ui/CompanyAvatar';
@@ -8,13 +9,28 @@ import { ErrorState } from '../ui/States';
 import { fetchJob } from '../../lib/jobs';
 import { jobPath } from '../../lib/jobUrl';
 import { listItems } from '../../lib/richText';
-import { deadlineLabel, isExpired } from '../../lib/format';
+import { deadlineLabel, isPastDeadline } from '../../lib/format';
 import type { Job } from '../../types/api';
 
 const SECTIONS = [
-    { field: 'responsibilities', title: 'Trách nhiệm công việc' },
-    { field: 'requirements', title: 'Yêu cầu' },
-    { field: 'benefits', title: 'Quyền lợi' },
+    {
+        field: 'responsibilities',
+        get title() {
+            return i18n.t('Trách nhiệm công việc');
+        },
+    },
+    {
+        field: 'requirements',
+        get title() {
+            return i18n.t('Yêu cầu');
+        },
+    },
+    {
+        field: 'benefits',
+        get title() {
+            return i18n.t('Quyền lợi');
+        },
+    },
 ] as const;
 
 /** The right pane of the job search on wide screens (UI-08). Applying, sharing and reporting stay on the job's own page. */
@@ -40,9 +56,9 @@ const JobPreview = ({ id }: { id: number | string }) => {
 
     if (!answer || answer.id !== id) return <JobListSkeleton />;
     const { job } = answer;
-    if (!job) return <ErrorState message={answer.message || 'Không tải được công việc này.'} onRetry={retry} />;
+    if (!job) return <ErrorState message={answer.message || i18n.t('Không tải được công việc này.')} onRetry={retry} />;
 
-    const deadline = deadlineLabel(job.deadline);
+    const deadline = deadlineLabel(job);
 
     return (
         <article className="text-ink">
@@ -60,14 +76,14 @@ const JobPreview = ({ id }: { id: number | string }) => {
             <div className="mt-3 flex flex-wrap gap-2">
                 {job.work_type && <Chip>{job.work_type}</Chip>}
                 {job.level && <Chip>{job.level}</Chip>}
-                {deadline && <Chip tone={isExpired(job.deadline) ? 'neutral' : 'warn'}>{deadline}</Chip>}
+                {deadline && <Chip tone={isPastDeadline(job) ? 'neutral' : 'warn'}>{deadline}</Chip>}
             </div>
             <Link to={jobPath(job)} className="mt-4 flex h-12 items-center justify-center rounded-control bg-ember px-5 font-bold text-on-ember hover:brightness-95 focus-ring">
-                Xem chi tiết &amp; ứng tuyển
+                {i18n.t('Xem chi tiết & ứng tuyển')}
             </Link>
 
-            <h3 className="mb-2 mt-6 text-lg">Mô tả công việc</h3>
-            <RichText text={job.description || 'Nhà tuyển dụng chưa cập nhật mô tả công việc.'} className="reading text-muted" />
+            <h3 className="mb-2 mt-6 text-lg">{i18n.t('Mô tả công việc')}</h3>
+            <RichText text={job.description || i18n.t('Nhà tuyển dụng chưa cập nhật mô tả công việc.')} className="reading text-muted" />
             {SECTIONS.map(({ field, title }) => {
                 const items = listItems(job[field]);
                 return (

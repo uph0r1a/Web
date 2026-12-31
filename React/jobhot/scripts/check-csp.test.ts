@@ -127,3 +127,15 @@ describe('a built folder', () => {
         expect(checkDist(join(tmpdir(), 'does-not-exist-csp'), GOOD)[0]).toContain('npm run build');
     });
 });
+
+describe("the site's own address (NEW-226)", () => {
+    const policy = "default-src 'self'";
+    it('is not a new host, and nothing else gets in with it', () => {
+        const problems = checkBundle(new Set(['jobhot.vn', 'evil.example']), policy, '', 'https://jobhot.vn/');
+        expect(problems).toEqual([expect.stringContaining('evil.example')]);
+    });
+    it('changes nothing when the address is unset or not a URL', () => {
+        expect(checkBundle(new Set(['jobhot.vn']), policy, '', '')).toHaveLength(1);
+        expect(checkBundle(new Set(['jobhot.vn']), policy, '', 'not a url')).toHaveLength(1);
+    });
+});

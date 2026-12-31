@@ -17,20 +17,20 @@ describe('sponsored ranking across result pages (FEAT-20)', () => {
             'GET /api/v1/jobs': (request) => {
                 const page = Number(request.query.get('page'));
                 asked.push(page);
-                const items = Array.from({ length: page < 3 ? 100 : 50 }, (_, index) => jobDto({ id: (page - 1) * 100 + index + 1 }));
-                return { body: { items, page, pageSize: 100, total: 250 } };
+                const items = Array.from({ length: page < 3 ? 50 : 25 }, (_, index) => jobDto({ id: (page - 1) * 50 + index + 1 }));
+                return { body: { items, page, pageSize: 50, total: 125 } };
             },
-            'GET /api/v1/billing/featured': { body: [250] },
+            'GET /api/v1/billing/featured': { body: [125] },
         });
 
         const { jobs } = await fetchJobs();
 
         expect(asked).toEqual([1, 2, 3]);
-        expect(jobs).toHaveLength(250);
+        expect(jobs).toHaveLength(125);
         expect(jobs.slice(0, 2).map((job) => [job.id, job.featured])).toEqual([
-            [250, true],
+            [125, true],
             [1, false],
         ]);
-        expect(sortJobs(jobs, '')[0]?.id).toBe(250);
+        expect(sortJobs(jobs, '')[0]?.id).toBe(125);
     });
 });

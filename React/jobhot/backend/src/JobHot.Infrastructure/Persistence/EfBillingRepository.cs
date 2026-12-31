@@ -19,7 +19,7 @@ internal sealed class EfBillingRepository(JobHotDbContext db) : IBillingReposito
         new BillingOrder(o.Id, o.UserId, o.Plan, o.Months, o.Amount, o.SessionId, Utc(o.PaidAt), Utc(o.ExpiresAt), Utc(o.CreatedAt));
 
     // A listing's closing date is a calendar date in Vietnam (UTC+7), the same rule the public job search uses.
-    private static DateOnly Today(DateTime now) => DateOnly.FromDateTime(now.AddHours(7));
+    private static DateOnly Today(DateTime now) => JobCalendar.DateOf(now);
 
     private IQueryable<JobEntity> FeaturableJobs(int userId, DateTime now)
     {

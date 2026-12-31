@@ -1,3 +1,4 @@
+using JobHot.Application.Common;
 using System.Security.Claims;
 using JobHot.Api.ErrorTracking;
 using JobHot.Api.Infrastructure;
@@ -26,20 +27,46 @@ public static class V1Endpoints
     {
         var api = app.MapGroup("/api/v1");
         api.MapMessages();
+        api.MapInterviews();
+        api.MapSavedLists();
         api.MapBilling();
         api.MapAccount();
+        api.MapSignIn(); // FEAT-18
         api.MapSavedSearches();
+        api.MapPush();
+        api.MapNotifications();
+        api.MapReminders();
+        api.MapGet("/lookups/job-options", () => TypedResults.Ok(new JobOptionsDto(
+            JobHot.Application.Jobs.JobOptions.WorkTypes, JobHot.Application.Jobs.JobOptions.Levels, JobHot.Application.Jobs.JobOptions.Locations,
+            JobHot.Application.Jobs.JobOptions.Experiences)));
+        api.MapSeekerSearch();
         api.MapCompanies();
+        api.MapJobSearch();
+        api.MapEmailVerification();
+        api.MapConsent();
+        api.MapModeration();
 
-        api.MapGet("/jobs", async ([AsParameters] JobsQuery query, JobQueryService jobs, CancellationToken ct) =>
+        api.MapGet("/jobs", async ([AsParameters] JobsQuery query, JobQueryService jobs, TimeProvider clock, CancellationToken ct) =>
         {
             var page = Math.Max(1, query.Page ?? 1);
             var pageSize = Math.Clamp(query.PageSize ?? 20, 1, JobQueryService.MaxPageSize);
-            var criteria = new JobSearchCriteria(query.Keyword, query.WorkType, query.Level, query.Location, query.Category, page, pageSize);
+            JobCursor? after = null;
+            if (!string.IsNullOrEmpty(query.Cursor))
+            {
+                if (!JobCursor.TryParse(query.Cursor, out var parsed))
+                    return ErrorResults.Problem(new Error(ErrorKind.Validation, "job.invalid_cursor", "Trang không hợp lệ."));
+                after = parsed;
+            }
+
+            var criteria = new JobSearchCriteria(query.Keyword, query.WorkType, query.Level, query.Location, query.Category, page, pageSize, after);
             var result = await jobs.SearchAsync(criteria, ct);
 
-            return TypedResults.Ok(new PagedDto<JobDto>(result.Items.Select(JobDto.From).ToList(), page, pageSize, result.Total));
+            var today = JobCalendar.Today(clock);
+            var last = result.Items.Count == pageSize ? result.Items[^1] : null;
+            return Results.Ok(new JobListPageDto(result.Items.Select(j => JobSummaryDto.From(j, today)).ToList(), page, pageSize, result.Total,
+                last is null ? null : new JobCursor(last.CreatedAt, last.Id).Encode()));
         })
+            .Produces<JobListPageDto>()
             .Problems(400);
 
         // Avatars are public by design: the URL carries 128 random bits, so it cannot be guessed. The key never repeats (every upload gets a new
@@ -56,11 +83,23 @@ public static class V1Endpoints
             .Produces<Stream>(StatusCodes.Status200OK, "image/png", "image/jpeg", "image/gif", "image/webp")
             .Problems(404);
 
-        api.MapGet("/jobs/{id:int}", async (int id, JobQueryService jobs, CancellationToken ct) =>
+        // FEAT-09: company logos are public, under the same rules as avatars above.
+        api.MapGet("/logos/{key}", async (string key, CompanyLogoService logos, HttpContext http, CancellationToken ct) =>
+        {
+            var result = await logos.GetAsync(key, ct);
+            if (!result.IsSuccess) return ErrorResults.Problem(result.Error);
+
+            http.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+            return Results.File(result.Value.Content, result.Value.ContentType);
+        })
+            .Produces<Stream>(StatusCodes.Status200OK, "image/png", "image/jpeg", "image/gif", "image/webp")
+            .Problems(404);
+
+        api.MapGet("/jobs/{id:int}", async (int id, JobQueryService jobs, TimeProvider clock, CancellationToken ct) =>
         {
             var result = await jobs.GetAsync(id, ct);
             return result.IsSuccess
-                ? Results.Ok(new JobDetailDto(JobDto.From(result.Value.Job), result.Value.Related.Select(RelatedJobDto.From).ToList()))
+                ? Results.Ok(new JobDetailDto(JobDto.From(result.Value.Job, JobCalendar.Today(clock)), result.Value.Related.Select(RelatedJobDto.From).ToList()))
                 : ErrorResults.Problem(result.Error);
         })
             .Produces<JobDetailDto>()
@@ -83,10 +122,12 @@ public static class V1Endpoints
 
         var auth = api.MapGroup("/auth");
 
-        auth.MapPost("/login", async ([FromBody] LoginRequest request, HttpContext http, AuthService service, AccountService accounts, AccessTokenIssuer tokens, CancellationToken ct) =>
+        auth.MapPost("/login", async ([FromBody] LoginRequest request, HttpContext http, AuthService service, AccountService accounts, AccessTokenIssuer tokens, [FromServices] TwoFactorService twoFactor, CancellationToken ct) =>
         {
             var result = await service.LoginAsync(request.Email, request.Password, ct);
             if (!result.IsSuccess) return ErrorResults.Problem(result.Error);
+            // FEAT-18: with two-step sign-in on, the password alone is not enough; the client repeats the request with the code.
+            if (await twoFactor.CheckAsync(result.Value.Id, request.Code, ct) is { } second) return ErrorResults.Problem(second);
 
             var session = await accounts.StartSessionAsync(result.Value.Id, http.Request.Headers.UserAgent.ToString(), tokens.Lifetime, ct);
             var issued = tokens.Issue(result.Value, session);
@@ -103,25 +144,46 @@ public static class V1Endpoints
             .Produces<LoginResponse>()
             .Problems(400, 401, 403);
 
+        // FEAT-12: sliding renewal of the browser session; scripts using Bearer tokens sign in again.
+        auth.MapPost("/refresh", async ([FromBody] RefreshBody body, ClaimsPrincipal user, HttpContext http, AccountService accounts, AccessTokenIssuer tokens, CancellationToken ct) =>
+        {
+            if (!SessionCookie.IsBrowserClient(http.Request) || user.GetSessionId() is not { } sid || !await accounts.ExtendSessionAsync(user.GetId(), sid, tokens.Lifetime, ct))
+                return Results.NoContent();
+
+            var issued = tokens.Renew(user);
+            SessionCookie.Write(http, issued.Token, issued.ExpiresInSeconds, body.RememberMe);
+            return Results.NoContent();
+        }).RequireRole()
+            .Produces(StatusCodes.Status204NoContent);
+
         // Ends the browser session: the cookie is cleared. The ticket itself still verifies until it expires or the password changes (SEC-09 / NEW-163 are open).
-        auth.MapPost("/logout", async (HttpContext http, AccountService accounts, CancellationToken ct) =>
+        auth.MapPost("/logout", async (HttpContext http, AccountService accounts, [FromServices] JobHot.Application.Push.PushService push, CancellationToken ct) =>
         {
             // FEAT-06: the token stops working too, not only the cookie.
-            if (http.User.TryGetId(out var id) && http.User.GetSessionId() is { } sid) await accounts.EndSessionAsync(id, sid, ct);
+            if (http.User.TryGetId(out var id) && http.User.GetSessionId() is { } sid)
+            {
+                await push.EndSessionAsync(id, sid, ct); // NEW-225
+                await accounts.EndSessionAsync(id, sid, ct);
+            }
+
             SessionCookie.Clear(http);
             return Results.NoContent();
         })
             .Produces(StatusCodes.Status204NoContent);
 
         // JSON, or multipart/form-data with the same fields and an optional "avatar" file (API-06).
-        auth.MapPost("/register", async (HttpContext http, AuthService service, CancellationToken ct) =>
+        auth.MapPost("/register", async (HttpContext http, AuthService service, [FromServices] EmailVerificationService verification, CancellationToken ct) =>
         {
             var request = await ReadRegisterAsync(http.Request, ct);
             if (request is null) return ErrorResults.Problem(new Error(ErrorKind.Validation, "bad_request", "Yêu cầu không hợp lệ."));
 
             var result = await service.RegisterAsync(request, ct);
+            if (result.IsSuccess) await verification.StartAsync(request.Email!.Trim(), ct);
             return result.IsSuccess
-                ? Results.Created((string?)null, new RegisterResponse(JobHot.Domain.DbEnum.ToDb(result.Value)))
+                ? Results.Created((string?)null, new RegisterResponse(JobHot.Domain.DbEnum.ToDb(result.Value))
+                {
+                    Warning = request.Avatar is { Length: > 0 } && !service.IsUsableAvatar(request.Avatar) ? "avatar_not_saved" : null,
+                })
                 : ErrorResults.Problem(result.Error);
         })
             .Accepts<RegisterBody>("application/json", "multipart/form-data")
@@ -173,11 +235,15 @@ public static class V1Endpoints
 
         api.MapPost("/ratings", async ([FromBody] RatingBody body, HttpContext http, FeedbackService feedback, CancellationToken ct) =>
         {
-            var result = await feedback.SubmitRatingAsync(body.Rating, body.Comment, http.Connection.RemoteIpAddress?.ToString(), ct);
-            return result.IsSuccess ? Results.StatusCode(StatusCodes.Status201Created) : ErrorResults.Problem(result.Error);
+            var result = await feedback.SubmitRatingAsync(body.Rating, body.Comment, ct, body.SubmissionId);
+            // BUG-36: 201 for a new vote, 204 when the same submission id was already stored (replaced or unchanged).
+            return result.IsSuccess
+                ? Results.StatusCode(result.Value == RatingSave.Created ? StatusCodes.Status201Created : StatusCodes.Status204NoContent)
+                : ErrorResults.Problem(result.Error);
         })
             .Produces(StatusCodes.Status201Created)
-            .Problems(400);
+            .Produces(StatusCodes.Status204NoContent)
+            .Problems(400, 409);
 
         api.MapGet("/ratings/featured", async (FeedbackService feedback, CancellationToken ct) =>
             TypedResults.Ok((await feedback.FeaturedAsync(ct)).Select(FeaturedRatingDto.From).ToList()));
@@ -231,13 +297,39 @@ public static class V1Endpoints
             .Produces<EmployerCompanyDto>()
             .Problems(404);
 
+        employer.MapPut("/company/logo", async (HttpRequest request, ClaimsPrincipal user, CompanyLogoService logos, EmployerService service, CancellationToken ct) =>
+        {
+            var file = (await Uploads.ReadFormAsync(request, Uploads.AvatarRequestBytes, ct))?.Files.GetFile("file");
+            if (file is null) return ErrorResults.Problem(FileRequired);
+
+            var saved = await logos.SetAsync(user.GetId(), await Uploads.ReadAllAsync(file, ct), ct);
+            if (!saved.IsSuccess) return ErrorResults.Problem(saved.Error);
+
+            var company = await service.GetCompanyAsync(user.GetId(), ct);
+            return company.IsSuccess ? Results.Ok(EmployerCompanyDto.From(company.Value)) : ErrorResults.Problem(company.Error);
+        })
+            .Accepts<FileUploadForm>("multipart/form-data")
+            .WithMetadata(new RequestSizeLimitAttribute(Uploads.AvatarRequestBytes))
+            .Produces<EmployerCompanyDto>()
+            .Problems(400, 404, 413)
+            .RequiresConsent();
+
+        employer.MapDelete("/company/logo", async (ClaimsPrincipal user, CompanyLogoService logos, CancellationToken ct) =>
+        {
+            var result = await logos.RemoveAsync(user.GetId(), ct);
+            return result.IsSuccess ? Results.NoContent() : ErrorResults.Problem(result.Error);
+        })
+            .Produces(StatusCodes.Status204NoContent)
+            .Problems(404);
+
         employer.MapPut("/company", async ([FromBody] CompanyBody body, ClaimsPrincipal user, EmployerService service, CancellationToken ct) =>
         {
-            var result = await service.UpdateCompanyAsync(user.GetId(), new UpdateCompanyCommand(body.Company, body.Email, body.Phone, body.Address, body.Website, body.CompanySize, body.Industry, body.Bio), ct);
+            var result = await service.UpdateCompanyAsync(user.GetId(), new UpdateCompanyCommand(body.Company, body.Email, body.Phone, body.Address, body.Website, body.CompanySize, body.Industry, body.Bio, body.TaxCode), ct);
             return result.IsSuccess ? Results.Ok(EmployerCompanyDto.From(result.Value)) : ErrorResults.Problem(result.Error);
         })
             .Produces<EmployerCompanyDto>()
-            .Problems(400, 404, 409);
+            .Problems(400, 404, 409)
+            .RequiresConsent();
 
         employer.MapGet("/summary", async (ClaimsPrincipal user, EmployerService service, CancellationToken ct) =>
             TypedResults.Ok(EmployerSummaryDto.From(await service.GetSummaryAsync(user.GetId(), ct))));
@@ -250,31 +342,34 @@ public static class V1Endpoints
         })
             .Problems(400);
 
-        employer.MapPost("/jobs", async ([FromBody] EmployerJobBody body, ClaimsPrincipal user, EmployerService service, CancellationToken ct) =>
+        employer.MapPost("/jobs", async ([FromBody] EmployerJobBody body, ClaimsPrincipal user, EmployerService service, TimeProvider clock, CancellationToken ct) =>
         {
             var result = await service.CreateJobAsync(user.GetId(), ToCommand(body), ct);
             return result.IsSuccess
-                ? Results.Created($"/api/v1/employer/jobs/{result.Value.Id}", JobDto.From(result.Value))
+                ? Results.Created($"/api/v1/employer/jobs/{result.Value.Id}", JobDto.From(result.Value, JobCalendar.Today(clock)))
                 : ErrorResults.Problem(result.Error);
         })
+            .RequiresVerifiedEmail()
+            .RequiresConsent()
             .Produces<JobDto>(StatusCodes.Status201Created)
             .Problems(400, 404);
 
-        employer.MapGet("/jobs/{id:int}", async (int id, ClaimsPrincipal user, EmployerService service, CancellationToken ct) =>
+        employer.MapGet("/jobs/{id:int}", async (int id, ClaimsPrincipal user, EmployerService service, TimeProvider clock, CancellationToken ct) =>
         {
             var result = await service.GetJobAsync(user.GetId(), id, ct);
-            return result.IsSuccess ? Results.Ok(JobDto.From(result.Value)) : ErrorResults.Problem(result.Error);
+            return result.IsSuccess ? Results.Ok(JobDto.From(result.Value, JobCalendar.Today(clock))) : ErrorResults.Problem(result.Error);
         })
             .Produces<JobDto>()
             .Problems(404);
 
-        employer.MapPut("/jobs/{id:int}", async (int id, [FromBody] EmployerJobBody body, ClaimsPrincipal user, EmployerService service, CancellationToken ct) =>
+        employer.MapPut("/jobs/{id:int}", async (int id, [FromBody] EmployerJobBody body, ClaimsPrincipal user, EmployerService service, TimeProvider clock, CancellationToken ct) =>
         {
             var result = await service.UpdateJobAsync(user.GetId(), id, ToCommand(body), ct);
-            return result.IsSuccess ? Results.Ok(JobDto.From(result.Value)) : ErrorResults.Problem(result.Error);
+            return result.IsSuccess ? Results.Ok(JobDto.From(result.Value, JobCalendar.Today(clock))) : ErrorResults.Problem(result.Error);
         })
             .Produces<JobDto>()
-            .Problems(400, 404);
+            .Problems(400, 404)
+            .RequiresConsent();
 
         employer.MapDelete("/jobs/{id:int}", async (int id, ClaimsPrincipal user, EmployerService service, CancellationToken ct) =>
         {
@@ -297,19 +392,21 @@ public static class V1Endpoints
             var result = await service.ReopenJobAsync(user.GetId(), id, ct);
             return result.IsSuccess ? Results.NoContent() : ErrorResults.Problem(result.Error);
         })
+            .RequiresVerifiedEmail()
+            .RequiresConsent()
             .Produces(StatusCodes.Status204NoContent)
             .Problems(404, 409);
 
-        employer.MapGet("/jobs/{id:int}/applications", async (int id, string? status, int? page, int? pageSize, ClaimsPrincipal user, EmployerService service, CancellationToken ct) =>
+        employer.MapGet("/jobs/{id:int}/applications", async (int id, string? status, int? page, int? pageSize, string? search, string? sort, ClaimsPrincipal user, EmployerService service, CancellationToken ct) =>
         {
             var owned = await service.GetJobAsync(user.GetId(), id, ct);
-            return owned.IsSuccess ? await ListApplicantsAsync(user, service, id, status, page, pageSize, ct) : ErrorResults.Problem(owned.Error);
+            return owned.IsSuccess ? await ListApplicantsAsync(user, service, id, status, page, pageSize, search, sort, ct) : ErrorResults.Problem(owned.Error);
         })
             .Produces<PagedDto<ApplicantDto>>()
             .Problems(400, 404);
 
-        employer.MapGet("/applications", (int? jobId, string? status, int? page, int? pageSize, ClaimsPrincipal user, EmployerService service, CancellationToken ct) =>
-            ListApplicantsAsync(user, service, jobId, status, page, pageSize, ct))
+        employer.MapGet("/applications", (int? jobId, string? status, int? page, int? pageSize, string? search, string? sort, ClaimsPrincipal user, EmployerService service, CancellationToken ct) =>
+            ListApplicantsAsync(user, service, jobId, status, page, pageSize, search, sort, ct))
             .Produces<PagedDto<ApplicantDto>>()
             .Problems(400);
 
@@ -319,7 +416,31 @@ public static class V1Endpoints
             return result.IsSuccess ? Results.NoContent() : ErrorResults.Problem(result.Error);
         })
             .Produces(StatusCodes.Status204NoContent)
+            .Problems(400, 404, 409);
+
+        employer.MapPost("/applications/status", async ([FromBody] BulkStatusBody body, ClaimsPrincipal user, EmployerService service, CancellationToken ct) =>
+        {
+            var result = await service.SetApplicationStatusesAsync(user.GetId(), body.Ids, body.Status, ct);
+            return result.IsSuccess ? Results.Ok(new BulkStatusDto(result.Value.Changed, result.Value.Skipped)) : ErrorResults.Problem(result.Error);
+        })
+            .Produces<BulkStatusDto>()
+            .Problems(400, 409);
+
+        employer.MapPut("/applications/{id:int}/note", async (int id, [FromBody] ApplicationNoteBody body, ClaimsPrincipal user, EmployerService service, CancellationToken ct) =>
+        {
+            var result = await service.SetApplicationNoteAsync(user.GetId(), id, body.Note, ct);
+            return result.IsSuccess ? Results.NoContent() : ErrorResults.Problem(result.Error);
+        })
+            .Produces(StatusCodes.Status204NoContent)
             .Problems(400, 404);
+
+        employer.MapPost("/applications/{id:int}/email", async (int id, [FromBody] CandidateEmailBody body, ClaimsPrincipal user, EmployerService service, CancellationToken ct) =>
+        {
+            var result = await service.EmailCandidateAsync(user.GetId(), id, body.Subject, body.Message, ct);
+            return result.IsSuccess ? Results.NoContent() : ErrorResults.Problem(result.Error);
+        })
+            .Produces(StatusCodes.Status204NoContent)
+            .Problems(400, 404, 409);
 
         // The CV comes from file storage (older rows: the stored data URL) and is sent as a download (never rendered inline); only the job's owner can fetch it.
         employer.MapGet("/applications/{id:int}/cv", async (int id, ClaimsPrincipal user, EmployerService service, CancellationToken ct) =>
@@ -359,11 +480,19 @@ public static class V1Endpoints
 
         admin.MapPatch("/users/{id:int}", async (ClaimsPrincipal user, int id, [FromBody] AdminUserBody body, AdminService service, CancellationToken ct) =>
         {
-            var result = await service.UpdateUserAsync(user.GetId(), id, new UpdateUserCommand(body.FullName, body.Email, body.Role, body.Status), ct);
+            var result = await service.UpdateUserAsync(user.GetId(), id, new UpdateUserCommand(body.FullName, body.Email, body.Role, body.Status, body.Version), ct);
             return result.IsSuccess ? Results.NoContent() : ErrorResults.Problem(result.Error);
         })
             .Produces(StatusCodes.Status204NoContent)
             .Problems(400, 403, 404, 409);
+
+        admin.MapPut("/users/{id:int}/verification", async (ClaimsPrincipal user, int id, [FromBody] EmployerVerificationBody body, AdminService service, CancellationToken ct) =>
+        {
+            var result = await service.SetEmployerVerificationAsync(user.GetId(), id, body.Verified, body.Company, ct);
+            return result.IsSuccess ? Results.NoContent() : ErrorResults.Problem(result.Error);
+        })
+            .Produces(StatusCodes.Status204NoContent)
+            .Problems(400, 404, 409);
 
         admin.MapDelete("/users/{id:int}", async (ClaimsPrincipal user, int id, AdminService service, CancellationToken ct) =>
         {
@@ -386,15 +515,15 @@ public static class V1Endpoints
 
         admin.MapPatch("/jobs/{id:int}", async (ClaimsPrincipal user, int id, [FromBody] AdminJobBody body, AdminService service, CancellationToken ct) =>
         {
-            var result = await service.UpdateJobAsync(user.GetId(), id, new UpdateAdminJobCommand(body.Status, body.Title, body.Company, body.Location, body.Salary), ct);
+            var result = await service.UpdateJobAsync(user.GetId(), id, new UpdateAdminJobCommand(body.Status, body.Title, body.Company, body.Location, body.Salary, body.Version), ct);
             return result.IsSuccess ? Results.NoContent() : ErrorResults.Problem(result.Error);
         })
             .Produces(StatusCodes.Status204NoContent)
-            .Problems(400, 404);
+            .Problems(400, 404, 409);
 
-        admin.MapPost("/jobs/{id:int}/approve", async (ClaimsPrincipal user, int id, AdminService service, CancellationToken ct) =>
+        admin.MapPost("/jobs/{id:int}/approve", async (ClaimsPrincipal user, int id, string? version, AdminService service, CancellationToken ct) =>
         {
-            var result = await service.ApproveJobAsync(user.GetId(), id, ct);
+            var result = await service.ApproveJobAsync(user.GetId(), id, ct, version);
             return result.IsSuccess ? Results.NoContent() : ErrorResults.Problem(result.Error);
         })
             .Produces(StatusCodes.Status204NoContent)
@@ -402,15 +531,15 @@ public static class V1Endpoints
 
         admin.MapPost("/jobs/{id:int}/reject", async (ClaimsPrincipal user, int id, [FromBody] RejectJobBody body, AdminService service, CancellationToken ct) =>
         {
-            var result = await service.RejectJobAsync(user.GetId(), id, body.Reason, ct);
+            var result = await service.RejectJobAsync(user.GetId(), id, body.Reason, ct, body.Version);
             return result.IsSuccess ? Results.NoContent() : ErrorResults.Problem(result.Error);
         })
             .Produces(StatusCodes.Status204NoContent)
             .Problems(400, 404, 409);
 
-        admin.MapPost("/jobs/{id:int}/reopen", async (ClaimsPrincipal user, int id, AdminService service, CancellationToken ct) =>
+        admin.MapPost("/jobs/{id:int}/reopen", async (ClaimsPrincipal user, int id, string? version, AdminService service, CancellationToken ct) =>
         {
-            var result = await service.ReopenJobAsync(user.GetId(), id, ct);
+            var result = await service.ReopenJobAsync(user.GetId(), id, ct, version);
             return result.IsSuccess ? Results.NoContent() : ErrorResults.Problem(result.Error);
         })
             .Produces(StatusCodes.Status204NoContent)
@@ -445,19 +574,20 @@ public static class V1Endpoints
 
         admin.MapPut("/categories/{id:int}", async (ClaimsPrincipal user, int id, [FromBody] CategoryBody body, AdminService service, CancellationToken ct) =>
         {
-            var result = await service.UpdateCategoryAsync(user.GetId(), id, new CategoryCommand(body.Name, body.Icon), ct);
+            var result = await service.UpdateCategoryAsync(user.GetId(), id, new CategoryCommand(body.Name, body.Icon, body.Version), ct);
             return result.IsSuccess ? Results.NoContent() : ErrorResults.Problem(result.Error);
         })
             .Produces(StatusCodes.Status204NoContent)
             .Problems(400, 404, 409);
 
-        admin.MapDelete("/categories/{id:int}", async (ClaimsPrincipal user, int id, AdminService service, CancellationToken ct) =>
+        // NEW-21: a category with postings needs ?replacementId=, else 409.
+        admin.MapDelete("/categories/{id:int}", async (ClaimsPrincipal user, int id, int? replacementId, AdminService service, CancellationToken ct) =>
         {
-            var result = await service.DeleteCategoryAsync(user.GetId(), id, ct);
+            var result = await service.DeleteCategoryAsync(user.GetId(), id, ct, replacementId);
             return result.IsSuccess ? Results.NoContent() : ErrorResults.Problem(result.Error);
         })
             .Produces(StatusCodes.Status204NoContent)
-            .Problems(400, 404);
+            .Problems(400, 404, 409);
     
 
         // ---- contact inbox and audit trail --------------------------------------------------------------------------
@@ -516,9 +646,9 @@ public static class V1Endpoints
             .Problems(400);
     }
 
-    private static async Task<IResult> ListApplicantsAsync(ClaimsPrincipal user, EmployerService service, int? jobId, string? status, int? page, int? pageSize, CancellationToken ct)
+    private static async Task<IResult> ListApplicantsAsync(ClaimsPrincipal user, EmployerService service, int? jobId, string? status, int? page, int? pageSize, string? search, string? sort, CancellationToken ct)
     {
-        var result = await service.ListApplicantsAsync(user.GetId(), jobId, status, page, pageSize, ct);
+        var result = await service.ListApplicantsAsync(user.GetId(), jobId, status, page, pageSize, ct, search, sort);
         if (!result.IsSuccess) return ErrorResults.Problem(result.Error);
 
         var size = Math.Clamp(pageSize ?? 20, 1, EmployerService.MaxPageSize);
@@ -526,31 +656,33 @@ public static class V1Endpoints
     }
 
     private static JobCommand ToCommand(EmployerJobBody b) =>
-        new(b.Title, b.Description, b.Requirements, b.Benefits, b.Responsibilities, b.Salary, b.Location, b.WorkType, b.Level, b.CategoryId, b.Quantity, b.Gender, b.Experience, b.Deadline, b.SalaryMin, b.SalaryMax, b.SalaryCurrency, b.SalaryNegotiable, b.WorkMode);
+        new(b.Title, b.Description, b.Requirements, b.Benefits, b.Responsibilities, b.Salary, b.Location, b.WorkType, b.Level, b.CategoryId, b.Quantity, b.Gender, b.Experience, b.Deadline, b.SalaryMin, b.SalaryMax, b.SalaryCurrency, b.SalaryNegotiable, b.WorkMode, b.RequiresCv == true);
 
     private static void MapSeeker(RouteGroupBuilder api)
     {
-        api.MapPost("/jobs/{id:int}/applications", async (int id, ClaimsPrincipal user, SeekerService seeker, CancellationToken ct) =>
+        api.MapPost("/jobs/{id:int}/applications", async (int id, [FromBody] ApplyBody? body, ClaimsPrincipal user, SeekerService seeker, CancellationToken ct) =>
         {
-            var result = await seeker.ApplyAsync(user.GetId(), id, ct);
+            var result = await seeker.ApplyAsync(user.GetId(), id, ct, body?.CoverLetter);
             return result.IsSuccess ? Results.StatusCode(StatusCodes.Status201Created) : ErrorResults.Problem(result.Error);
         }).RequireRole(UserRole.User)
+            .RequiresVerifiedEmail()
+            .RequiresConsent()
             .Produces(StatusCodes.Status201Created)
             .Problems(400, 404, 409);
 
         var me = api.MapGroup("/me");
 
-        me.MapGet("/saved-jobs", async (int? page, int? pageSize, ClaimsPrincipal user, SeekerService seeker, CancellationToken ct) =>
+        me.MapGet("/saved-jobs", async (int? page, int? pageSize, int? list, ClaimsPrincipal user, SeekerService seeker, TimeProvider clock, CancellationToken ct) =>
         {
             var currentPage = Paging.Page(page);
             var size = Math.Clamp(pageSize ?? 20, 1, Paging.MaxPageSize);
-            var result = await seeker.ListSavedPageAsync(user.GetId(), currentPage, size, ct);
-            return TypedResults.Ok(new PagedDto<SavedJobDto>(result.Items.Select(SavedJobDto.From).ToList(), currentPage, size, result.Total));
+            var result = await seeker.ListSavedPageAsync(user.GetId(), currentPage, size, ct, list);
+            return TypedResults.Ok(new PagedDto<SavedJobDto>(result.Items.Select(j => SavedJobDto.From(j, JobCalendar.Today(clock))).ToList(), currentPage, size, result.Total));
         }).RequireRole(UserRole.User)
             .Problems(400);
 
-        me.MapGet("/recommended-jobs", async (int? limit, ClaimsPrincipal user, SeekerService seeker, CancellationToken ct) =>
-            TypedResults.Ok((await seeker.ListRecommendedAsync(user.GetId(), limit, ct)).Select(JobDto.From).ToList())).RequireRole(UserRole.User)
+        me.MapGet("/recommended-jobs", async (int? limit, ClaimsPrincipal user, SeekerService seeker, TimeProvider clock, CancellationToken ct) =>
+            TypedResults.Ok((await seeker.ListRecommendedAsync(user.GetId(), limit, ct)).Select(j => JobDto.From(j, JobCalendar.Today(clock))).ToList())).RequireRole(UserRole.User)
             .Problems(400);
 
         me.MapPut("/saved-jobs/{jobId:int}", async (int jobId, ClaimsPrincipal user, SeekerService seeker, CancellationToken ct) =>
@@ -578,6 +710,21 @@ public static class V1Endpoints
         }).RequireRole(UserRole.User)
             .Problems(400);
 
+        me.MapDelete("/applications/{id:int}", async (int id, ClaimsPrincipal user, SeekerService seeker, CancellationToken ct) =>
+        {
+            var result = await seeker.WithdrawAsync(user.GetId(), id, ct);
+            return result.IsSuccess ? Results.NoContent() : ErrorResults.Problem(result.Error);
+        }).RequireRole(UserRole.User)
+            .Produces(StatusCodes.Status204NoContent)
+            .Problems(404, 409);
+
+        me.MapPost("/applications/seen", async ([FromBody] SeenBody body, ClaimsPrincipal user, SeekerService seeker, CancellationToken ct) =>
+        {
+            await seeker.MarkApplicationsSeenAsync(user.GetId(), body.Ids, ct);
+            return Results.NoContent();
+        }).RequireRole(UserRole.User)
+            .Produces(StatusCodes.Status204NoContent);
+
         me.MapGet("/jobs/{jobId:int}/state", async (int jobId, ClaimsPrincipal user, SeekerService seeker, CancellationToken ct) =>
         {
             var result = await seeker.GetJobStateAsync(user.GetId(), jobId, ct);
@@ -596,12 +743,13 @@ public static class V1Endpoints
 
         me.MapPut("/profile", async ([FromBody] UpdateProfileBody body, ClaimsPrincipal user, SeekerService seeker, CancellationToken ct) =>
         {
-            var command = new UpdateProfileCommand(body.FullName, body.Email, body.Phone, body.Dob, body.Gender, body.Address, body.Position, body.Experience, body.Skills, body.Industry, body.Bio);
+            var command = new UpdateProfileCommand(body.FullName, body.Email, body.Phone, body.Dob, body.Gender, body.Address, body.Position, body.Experience, body.Skills, body.Industry, body.Bio, body.Education);
             var result = await seeker.UpdateProfileAsync(user.GetId(), command, ct);
             return result.IsSuccess ? Results.Ok(ProfileDto.From(result.Value)) : ErrorResults.Problem(result.Error);
         }).RequireRole(UserRole.User)
             .Produces<ProfileDto>()
-            .Problems(400, 404, 409);
+            .Problems(400, 404, 409)
+            .RequiresConsent();
 
         // Files are uploaded on their own, as multipart/form-data with one part named "file" (API-06).
         me.MapPut("/cv", async (HttpRequest request, ClaimsPrincipal user, AccountFileService accountFiles, SeekerService seeker, CancellationToken ct) =>
@@ -618,7 +766,8 @@ public static class V1Endpoints
             .Accepts<FileUploadForm>("multipart/form-data")
             .WithMetadata(new RequestSizeLimitAttribute(Uploads.CvRequestBytes))
             .Produces<ProfileDto>()
-            .Problems(400, 404, 413);
+            .Problems(400, 404, 413)
+            .RequiresConsent();
 
         // Every signed-in account has a picture (employers choose one at sign-up too), so this one is not limited to seekers.
         me.MapPut("/avatar", async (HttpRequest request, ClaimsPrincipal user, AccountFileService accountFiles, AuthService auth, CancellationToken ct) =>
@@ -635,7 +784,8 @@ public static class V1Endpoints
             .Accepts<FileUploadForm>("multipart/form-data")
             .WithMetadata(new RequestSizeLimitAttribute(Uploads.AvatarRequestBytes))
             .Produces<UserDto>()
-            .Problems(400, 404, 413);
+            .Problems(400, 404, 413)
+            .RequiresConsent();
     }
 
     private static readonly Error FileRequired = new(ErrorKind.Validation, "upload.file_required", "Vui lòng chọn một tệp để tải lên.");

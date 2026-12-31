@@ -45,3 +45,21 @@ describe('Account CV upload (API-06)', () => {
         expect(calls).toHaveLength(2);
     });
 });
+
+describe('Account empty profile fields (BUG-19)', () => {
+    it('saves nothing the person did not choose', async () => {
+        const calls = mockFetch({ 'GET /api/v1/me/profile': { body: profile }, 'PUT /api/v1/me/profile': { body: profile } });
+        renderApp(<Account />);
+        await screen.findByRole('button', { name: /Lưu/ });
+        await save();
+        await waitFor(() => expect(calls).toHaveLength(2));
+        expect(calls[1]!.body).toMatchObject({ gender: '', experience: '', industry: '' });
+    });
+
+    it('shows the error and no form when the profile cannot be loaded', async () => {
+        mockFetch({ 'GET /api/v1/me/profile': problem(500, 'Máy chủ gặp lỗi.', 'server_error') });
+        renderApp(<Account />);
+        expect(await screen.findByText('Máy chủ gặp lỗi.')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Lưu/ })).toBeNull();
+    });
+});

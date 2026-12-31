@@ -28,6 +28,8 @@ export interface RelatedJob {
 }
 
 export interface Job {
+    /** Saved-jobs page only (NEW-155): the private list this bookmark is in. */
+    list_id?: number | null;
   featured?: boolean;
   id: number | string;
   title: string;
@@ -43,6 +45,10 @@ export interface Job {
   salary_min?: number;
   salary_max?: number;
   deadline?: string | null;
+  /** The server's answer to "is this posting open today" (NEW-107); absent on records built without it. */
+  is_open?: boolean;
+  /** Days left to apply as the server counted them (BUG-16): 1 = closes tonight, 0 = passed, null = no deadline. */
+  days_left?: number | null | undefined;
   status?: JobStatus;
   created_at?: string;
   category_name?: string;
@@ -51,6 +57,7 @@ export interface Job {
   benefits?: string;
   responsibilities?: string;
   quantity?: number | string | null;
+  requires_cv?: boolean;
   gender?: string;
     work_mode?: string | undefined;
   experience?: string;
@@ -58,6 +65,7 @@ export interface Job {
   company_field?: string;
   company_address?: string;
   company_website?: string;
+  company_verified?: boolean;
   company_description?: string;
   related_jobs?: RelatedJob[];
 }
@@ -75,6 +83,8 @@ export interface JobStatusFlags {
 
 /** One application on the Applications page. */
 export interface AppliedJob {
+  /** FEAT-11: the posting is closed or removed. */
+  closed?: boolean;
   id: number | string;
   job_id: number | string;
   status: ApplicationStatus;
@@ -84,5 +94,10 @@ export interface AppliedJob {
   logo?: string | null;
   location?: string;
   salary?: string;
+  /** FEAT-03: status changes, oldest first. */
+  history?: { status: ApplicationStatus; at: string }[];
+  unread?: boolean;
+  /** NEW-236: false when there is no thread to open. */
+  canMessage?: boolean;
 }
 

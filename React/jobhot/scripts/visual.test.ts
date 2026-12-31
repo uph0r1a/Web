@@ -70,7 +70,7 @@ describe('component gallery and baselines (UI-18)', () => {
         expect(read('src/main.tsx')).not.toMatch(/gallery/i);
         expect(read('vite.config.ts')).not.toMatch(/gallery/i);
         expect(read('vite.gallery.config.ts')).toContain("input: 'gallery.html'");
-        expect(read('package.json')).toMatch(/"build": "vite build"/);
+        expect(read('package.json')).toMatch(/"build": "vite build && node scripts\/prerender\.ts"/);
         expect(existsSync('dist/gallery.html')).toBe(false);
         expect(read('Dockerfile')).not.toMatch(/gallery|dist-gallery/);
     });

@@ -31,7 +31,7 @@ def register(role, email, password=PASSWORD, name='Golden Test'):
     return {'fullName': name, 'email': email, 'password': password, 'role': role, 'company': 'Golden Co' if role == 'employer' else None, 'acceptTerms': True}
 
 
-NEW_JOB = {'title': 'Lập trình viên Hợp đồng ' + RUN, 'description': 'Mô tả', 'location': 'Hà Nội', 'workType': 'Full-time', 'level': 'Junior', 'deadline': '2099-01-01', 'quantity': 1}
+NEW_JOB = {'title': 'Lập trình viên Hợp đồng ' + RUN, 'description': 'Mô tả', 'location': 'Hà Nội', 'workType': 'Full-time', 'level': 'Nhân viên', 'deadline': '2099-01-01', 'quantity': 1}
 
 
 def case(id, ref, php, method, path, status, code=None, shape=None, who=None, body=None, raw=None, save=None, check=None, note='', db=False):

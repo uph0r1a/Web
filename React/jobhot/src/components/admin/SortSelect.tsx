@@ -1,3 +1,4 @@
+import i18n from '../../i18n';
 import { DenseSelect } from '../ui/Field';
 
 interface SortSelectProps {
@@ -9,7 +10,7 @@ interface SortSelectProps {
 
 /** The sort control of the admin lists that are cards rather than tables. */
 const SortSelect = ({ value, onChange, options }: SortSelectProps) => (
-    <DenseSelect aria-label="Sắp xếp" value={value} onChange={(event) => onChange(event.target.value)}>
+    <DenseSelect aria-label={i18n.t('Sắp xếp')} value={value} onChange={(event) => onChange(event.target.value)}>
         {options.map(([key, label]) => (
             <option key={key} value={key}>
                 {label}

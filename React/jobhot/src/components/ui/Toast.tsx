@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
 import { cx } from '../../lib/format';
 
@@ -44,11 +44,14 @@ const ToastViewport = ({ toasts }: { toasts: ToastItem[] }) => (
 export const ToastProvider = ({ children }: { children: ReactNode }) => {
     const [toasts, setToasts] = useState<ToastItem[]>([]);
     const nextId = useRef(0);
+    // NEW-122: one timer per message, so a later one is never cut short by an earlier one; all are dropped with the provider.
+    const timers = useRef<number[]>([]);
+    useEffect(() => () => timers.current.forEach(clearTimeout), []);
 
     const toast = useCallback<ToastFn>((message, type = 'success') => {
         const id = nextId.current++;
         setToasts((current) => [...current, { id, message, type }]);
-        setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), 3500);
+        timers.current.push(window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), 3500));
     }, []);
 
     return (

@@ -65,6 +65,18 @@ describe('Register (UI-10)', () => {
         expect(calls[0]?.body).toMatchObject({ email: 'an@example.com', role: 'job_seeker', acceptTerms: true });
     });
 
+    it('says so when the account was created without the picture (NEW-115)', async () => {
+        mockFetch({ 'POST /api/v1/auth/register': { status: 201, body: { role: 'user', warning: 'avatar_not_saved' } } });
+        renderApp(<Register />);
+        await fillStepOne();
+        await userEvent.click(screen.getByRole('button', { name: /Tiếp theo/ }));
+        await userEvent.click(await screen.findByLabelText(/Người tìm việc/));
+        await userEvent.click(screen.getByRole('checkbox'));
+        await userEvent.click(screen.getByRole('button', { name: 'Hoàn tất đăng ký' }));
+
+        expect(await screen.findByText(/ảnh đại diện không dùng được/)).toBeInTheDocument();
+    });
+
     it('keeps the form and shows the server message when registration fails', async () => {
         mockFetch({ 'POST /api/v1/auth/register': { status: 409, body: { detail: 'Email này đã được đăng ký.' } } });
         renderApp(<Register />);

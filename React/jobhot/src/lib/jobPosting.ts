@@ -83,7 +83,9 @@ export const buildJobPostingLd = (job: Job, url: string): Record<string, unknown
             value: { '@type': 'QuantitativeValue', minValue: salary.min, maxValue: salary.max, unitText: 'MONTH' },
         };
     }
-    if (job.logo && /^https?:\/\//i.test(job.logo)) (ld.hiringOrganization as Record<string, unknown>).logo = job.logo;
+    // an uploaded logo (FEAT-09) is a path on our own site: search engines need the full address
+    const logo = job.logo && new URL(job.logo, url).href;
+    if (logo && /^https?:\/\//i.test(logo)) (ld.hiringOrganization as Record<string, unknown>).logo = logo;
 
     return ld;
 };

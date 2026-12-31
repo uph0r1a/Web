@@ -9,7 +9,7 @@ internal sealed class EfCompanyRepository(JobHotDbContext db, TimeProvider clock
 {
     private IQueryable<JobEntity> OpenJobs()
     {
-        var today = DateOnly.FromDateTime((clock.GetUtcNow() + TimeSpan.FromHours(7)).DateTime);
+        var today = JobCalendar.Today(clock);
         return db.Jobs.AsNoTracking().Where(j => j.Status == JobStatus.Active && j.DeletedAt == null && (j.Deadline == null || j.Deadline >= today));
     }
 
@@ -23,8 +23,8 @@ internal sealed class EfCompanyRepository(JobHotDbContext db, TimeProvider clock
         if (search is not null)
         {
             var pattern = EfHelpers.ContainsPattern(search);
-            employers = employers.Where(e => EF.Functions.Like(e.Name!, pattern, EfHelpers.LikeEscapeCharacter)
-                || open.Any(j => j.CompanyId == e.Id && EF.Functions.Like(j.Company, pattern, EfHelpers.LikeEscapeCharacter)));
+            employers = employers.Where(e => EF.Functions.Like(EF.Functions.Collate(e.Name!, EfHelpers.SearchCollation), pattern, EfHelpers.LikeEscapeCharacter)
+                || open.Any(j => j.CompanyId == e.Id && EF.Functions.Like(EF.Functions.Collate(j.Company, EfHelpers.SearchCollation), pattern, EfHelpers.LikeEscapeCharacter)));
         }
 
         var total = await employers.CountAsync(ct);

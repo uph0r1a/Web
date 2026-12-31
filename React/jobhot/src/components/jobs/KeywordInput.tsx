@@ -1,3 +1,4 @@
+import i18n from '../../i18n';
 import type { ReactNode } from 'react';
 import { useCombobox } from 'downshift';
 import { cx } from '../../lib/format';
@@ -34,7 +35,7 @@ const KeywordInput = ({ value, onChange, onPick, words, className, placeholder, 
             {field(
                 <input
                     {...getInputProps({
-                        'aria-label': 'Từ khoá',
+                        'aria-label': i18n.t('Từ khoá'),
                         // from the input itself, not onInputValueChange: that one reports late, and a controlled box then drops the letters typed in between
                         onChange: (event) => onChange((event.target as HTMLInputElement).value),
                         onKeyDown: (event) => {
@@ -51,7 +52,7 @@ const KeywordInput = ({ value, onChange, onPick, words, className, placeholder, 
                 />,
             )}
             <ul
-                {...getMenuProps({ 'aria-label': 'Gợi ý tìm kiếm' }, { suppressRefError: true })}
+                {...getMenuProps({ 'aria-label': i18n.t('Gợi ý tìm kiếm') }, { suppressRefError: true })}
                 className={cx('absolute left-0 top-full z-40 mt-1 w-full min-w-64 rounded-control border border-line bg-surface p-1 text-sm text-ink shadow-(--shadow-sheet)', !open && 'hidden')}
             >
                 {open &&

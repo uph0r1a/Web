@@ -16,6 +16,7 @@ public interface IAccountRepository
 {
     Task AddSessionAsync(int userId, SessionRow session, string tokenHash, CancellationToken ct);
     Task<bool> IsSessionLiveAsync(int userId, string tokenHash, DateTime now, CancellationToken ct);
+    Task<bool> ExtendSessionAsync(int userId, string tokenHash, DateTime now, DateTime expiresAt, DateTime createdAfter, CancellationToken ct);
     Task<IReadOnlyList<SessionRow>> ListSessionsAsync(int userId, DateTime now, CancellationToken ct);
     /// <summary><paramref name="onlyId"/> ends one session; null ends every one except <paramref name="exceptId"/>.</summary>
     Task RevokeSessionsAsync(int userId, string? onlyId, string? exceptId, DateTime now, CancellationToken ct);
@@ -32,7 +33,8 @@ public interface IAccountRepository
 /// <summary>What a signed-in person does to their own account (FEAT-06): sessions, password, e-mail, export, deletion.</summary>
 public sealed class AccountService(
     IAccountRepository accounts, IUserRepository users, IPasswordResetRepository resets, IPasswordService passwords,
-    IHasher hasher, ISecretGenerator secrets, IEmailSender email, IFileStorage storage, TimeProvider clock)
+    IHasher hasher, ISecretGenerator secrets, IEmailSender email, IFileStorage storage, TimeProvider clock,
+    JobHot.Application.Notifications.INotifier? notifier = null)
 {
     public static readonly TimeSpan CodeLifetime = TimeSpan.FromMinutes(15);
     public const int MaxCodeAttempts = 5;
@@ -50,6 +52,13 @@ public sealed class AccountService(
         return id;
     }
 
+    /// <summary>FEAT-12: moves a live session's end forward. A session older than 30 days is not renewed: sign in again.</summary>
+    public Task<bool> ExtendSessionAsync(int userId, string sessionId, TimeSpan lifetime, CancellationToken ct)
+    {
+        var now = Now();
+        return accounts.ExtendSessionAsync(userId, SessionHash(sessionId), now, now + lifetime, now.AddDays(-30), ct);
+    }
+
     public async Task<bool> IsSessionLiveAsync(int userId, string? sessionId, CancellationToken ct) =>
         sessionId is { Length: > 0 } && await accounts.IsSessionLiveAsync(userId, SessionHash(sessionId), Now(), ct);
 
@@ -62,6 +71,10 @@ public sealed class AccountService(
 
     public Task EndSessionAsync(int userId, string sessionId, CancellationToken ct) => accounts.RevokeSessionsAsync(userId, sessionId, null, Now(), ct);
 
+    /// <summary>Ends every session but <paramref name="keep"/> (FEAT-18).</summary>
+    public Task EndOtherSessionsAsync(int userId, string? keep, CancellationToken ct) =>
+        accounts.RevokeSessionsAsync(userId, null, keep, Now(), ct);
+
     public Task EndAllSessionsAsync(int userId, CancellationToken ct) => accounts.RevokeSessionsAsync(userId, null, null, Now(), ct);
 
     /// <summary>Ends every session; the caller then starts a new one for the browser that asked.</summary>
@@ -71,8 +84,7 @@ public sealed class AccountService(
         if (user is null || !passwords.Verify(current ?? "", user.PasswordHash)) return WrongPassword;
 
         var password = next ?? "";
-        if (password.Length < AuthService.MinPasswordLength) return new Error(ErrorKind.Validation, "auth.password_too_short", "Mật khẩu tối thiểu 8 ký tự.");
-        if (Input.Utf8Bytes(password) > AuthService.MaxPasswordBytes) return new Error(ErrorKind.Validation, "auth.password_too_long", "Mật khẩu quá dài (tối đa 72 byte).");
+        if (PasswordRules.Check(password) is { } weak) return weak;
 
         var now = Now();
         if (!await users.SetPasswordAsync(user.Email, passwords.Hash(password), now, ct)) return WrongPassword;
@@ -129,7 +141,10 @@ public sealed class AccountService(
         if (user.Role == UserRole.Admin) return new Error(ErrorKind.Forbidden, "account.admin_protected", "Không thể tự xóa tài khoản quản trị.");
 
         await resets.CloseAllAsync(user.Email, Now(), ct);
+        var live = notifier is null || user.Role != UserRole.Employer ? [] : await notifier.LiveJobsOfAsync(userId);
         foreach (var key in await accounts.EraseAsync(userId, Now(), ct)) await storage.DeleteAsync(key, ct);
+        if (notifier is not null)
+            foreach (var jobId in live) await notifier.JobClosedAsync(jobId);
         return Result<Unit>.Success(default);
     }
 

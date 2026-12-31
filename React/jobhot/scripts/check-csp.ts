@@ -85,6 +85,7 @@ export const TEXT_ONLY_HOSTS = new Set([
     'reactjs.org',
     'react.dev',
     'reactrouter.com',
+    'react.i18next.com', // FEAT-24: a help link inside a warning message
     'github.com',
     'www.google.com',
     'ungap.github.io',
@@ -98,11 +99,16 @@ export const TEXT_ONLY_HOSTS = new Set([
 /** The hosts spelled out as http(s):// literals in a bundle. */
 export const bundleHosts = (js: any) => new Set([...js.matchAll(/https?:\/\/([a-z0-9.-]+)/gi)].map((m) => m[1].toLowerCase().replace(/\.$/, '')));
 
+/** The host of the site's own address (VITE_SITE_URL), which canonical tags spell out in full; '' when unset or not a URL. */
+const hostOf = (url: string) => (URL.canParse(url) ? new URL(url).hostname : '');
+
 /** Hosts in the bundle that nobody has looked at yet, and the Google Maps embed that the policy has to allow. */
-export const checkBundle = (hosts: any, policy: any, js = '') => {
+export const checkBundle = (hosts: any, policy: any, js = '', siteUrl = '') => {
+    const own = hostOf(siteUrl);
     const problems = [];
     for (const host of hosts)
-        if (!TEXT_ONLY_HOSTS.has(host)) problems.push(`the bundle names a new host, ${host}: if the page loads from it, add it to the CSP in deploy/Caddyfile, then to TEXT_ONLY_HOSTS here`);
+        if (!TEXT_ONLY_HOSTS.has(host) && host !== own)
+            problems.push(`the bundle names a new host, ${host}: if the page loads from it, add it to the CSP in deploy/Caddyfile, then to TEXT_ONLY_HOSTS here`);
     if (/https:\/\/www\.google\.com\/maps\//.test(js)) {
         const frame = parsePolicy(policy).get('frame-src') ?? [];
         if (!frame.some((s: any) => s.startsWith('https://www.google.com/maps'))) problems.push('the contact page embeds Google Maps but frame-src does not allow https://www.google.com/maps/');
@@ -110,7 +116,7 @@ export const checkBundle = (hosts: any, policy: any, js = '') => {
     return problems;
 };
 
-export const checkDist = (dist: any, policy: any) => {
+export const checkDist = (dist: any, policy: any, siteUrl = '') => {
     const problems = [];
     const index = join(dist, 'index.html');
     if (!existsSync(index)) return [`${index} not found: run \`npm run build\` first`];
@@ -120,7 +126,7 @@ export const checkDist = (dist: any, policy: any) => {
     let allJs = '';
     for (const file of files.filter((f) => f.endsWith('.css'))) problems.push(...scanCss(readFileSync(join(assets, file), 'utf8'), file));
     for (const file of files.filter((f) => f.endsWith('.js'))) allJs += readFileSync(join(assets, file), 'utf8') + '\n';
-    problems.push(...checkBundle(bundleHosts(allJs), policy, allJs));
+    problems.push(...checkBundle(bundleHosts(allJs), policy, allJs, siteUrl));
     return problems;
 };
 
@@ -133,7 +139,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         console.error(`check-csp: ${(error as Error).message}`);
         process.exit(1);
     }
-    const problems = [...checkPolicy(policy), ...checkDist(dist, policy)];
+    const problems = [...checkPolicy(policy), ...checkDist(dist, policy, process.env.VITE_SITE_URL?.trim() ?? '')];
     if (problems.length > 0) {
         console.error('check-csp: the build does not fit the Content-Security-Policy in deploy/Caddyfile:');
         for (const problem of problems) console.error(`  - ${problem}`);

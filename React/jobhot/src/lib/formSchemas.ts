@@ -1,5 +1,5 @@
 import { cleanQuery } from './format';
-import { checkEmail, checkFullName, checkLoginPassword } from './validation';
+import { checkEmail, checkFullName, checkLoginEmail, checkLoginPassword } from './validation';
 import { judged, z } from './zod';
 
 /**
@@ -12,7 +12,7 @@ const atMost = (value: string, max: number): string => (cleanQuery(value).length
 const optionalEmail = (value: string): string => (cleanQuery(value) ? checkEmail(value) : '');
 const fullName = (value: string): string => checkFullName(value) || atMost(value, 100);
 
-export const loginSchema = judged({ email: z.string(), password: z.string(), rememberMe: z.boolean() }, { email: (v) => checkEmail(v.email), password: (v) => checkLoginPassword(v.password) });
+export const loginSchema = judged({ email: z.string(), password: z.string(), rememberMe: z.boolean() }, { email: (v) => checkLoginEmail(v.email), password: (v) => checkLoginPassword(v.password) });
 export type LoginValues = z.output<typeof loginSchema>;
 
 export const contactSchema = judged(
@@ -39,12 +39,13 @@ export const profileSchema = judged(
 const isHttpUrl = (value: string): boolean => /^https?:\/\/[^\s/]+/i.test(value);
 
 export const companySchema = judged(
-    { name: z.string(), website: z.string(), email: z.string(), phone: z.string(), address: z.string(), description: z.string() },
+    { name: z.string(), website: z.string(), email: z.string(), phone: z.string(), address: z.string(), description: z.string(), taxCode: z.string() },
     {
         name: (v) => required(v.name, 'Vui lòng nhập tên công ty.') || atMost(v.name, 200),
         website: (v) => (!cleanQuery(v.website) || isHttpUrl(cleanQuery(v.website)) ? atMost(v.website, 255) : 'Website phải bắt đầu bằng http:// hoặc https://'),
         email: (v) => optionalEmail(v.email),
         phone: (v) => atMost(v.phone, 20),
+        taxCode: (v) => (!v.taxCode.trim() || /^\d{10}(-\d{3})?$/.test(v.taxCode.trim()) ? '' : 'Mã số thuế gồm 10 chữ số (chi nhánh thêm -001).'),
         address: (v) => required(v.address, 'Vui lòng nhập địa chỉ.') || atMost(v.address, 200),
         description: (v) => required(v.description, 'Vui lòng nhập mô tả công ty.'),
     },

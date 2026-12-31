@@ -49,7 +49,7 @@ describe.skipIf(!BASE)('response schemas match the API', () => {
 
     it('public routes', async () => {
         await matches(s.siteStats, '/stats');
-        await matches(s.paged(s.job), '/jobs', undefined, items);
+        await matches(s.paged(s.jobSummary), '/jobs', undefined, items);
         await matches(s.jobDetail, '/jobs/1');
         await matches(s.paged(s.category), '/categories', undefined, items);
         await matches(s.featuredJobIds, '/billing/featured');

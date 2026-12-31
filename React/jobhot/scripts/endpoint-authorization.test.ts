@@ -64,8 +64,19 @@ const analyse = (text: string) => {
 // Routes anyone may call: the public read side, the two anonymous forms (each rate limited), the sign-in family, the featured-job list and the payment
 // provider's callback (it carries no user; its signature is checked in BillingService).
 const PUBLIC = new Set([
+    // FEAT-18: the Google redirect and callback, and the second step of that sign-in (bound to an encrypted HttpOnly cookie)
+    'auth GET /{provider}',
+    'auth GET /{provider}/callback',
+    'api GET /lookups/job-options',
+    'api POST /auth/external-2fa',
+    // NEW-231: public, tied to the encrypted cookie that the provider's callback set.
+    'api POST /auth/external-signup',
+    'api POST /auth/external-signup/confirm',
     'api GET /jobs',
+    'api GET /jobs/search', // FEAT-07: the same public postings as /jobs
+    'api POST /auth/verify-email', // FEAT-05: the signed token in the body is the credential
     'api GET /avatars/{key}',
+    'api GET /logos/{key}',
     'api GET /jobs/{id:int}',
     'api GET /categories',
     'api GET /stats',
@@ -84,7 +95,26 @@ const PUBLIC = new Set([
 const PUBLIC_GROUPS = new Set(['auth']);
 
 // The role each protected area must require: SeekerOnly = User, EmployerOnly = Employer, AdminOnly = Admin; the inbox is for the two sides of a conversation.
-const EXPECTED = { employer: ['Employer'], admin: ['Admin'], group: ['Employer', 'User'], me: ['User'], mine: ['Employer'], searches: ['User'], followed: ['User'], account: [] };
+const EXPECTED = {
+    employer: ['Employer'],
+    admin: ['Admin'],
+    group: ['Employer', 'User'],
+    me: ['User'],
+    mine: ['Employer'],
+    searches: ['User'],
+    lists: ['User'],
+    followed: ['User'],
+    push: ['User'],
+    reports: ['User'],
+    verification: ['Employer', 'User'],
+    account: [],
+    // SEC-20: the caller's own consent record.
+    consent: ['Employer', 'User'],
+    // FEAT-16: every signed-in role, always the caller's own notifications.
+    notifications: ['Admin', 'Employer', 'User'],
+    // FEAT-14: only seekers opt in.
+    openToWork: ['User'],
+};
 // FEAT-06: `account` is every signed-in role, always on the caller's own record.
 const EXPECTED_ROUTE = { 'api POST /jobs/{id:int}/applications': ['User'], 'api GET /me': [], 'me PUT /avatar': [] };
 
@@ -103,7 +133,7 @@ const findProblems = (text: string) => {
         else if (JSON.stringify(route.roles) !== JSON.stringify([...expected].sort())) problems.push(`${route.key}: requires [${route.roles}] but should require [${[...expected].sort()}]`);
 
         // Ownership: a handler of a protected area passes the signed-in user's id to the service; with a record id in the route it must pass both.
-        const acts = ['employer', 'me', 'group', 'mine', 'account', 'followed'].includes(route.owner) || route.key === 'api POST /jobs/{id:int}/applications';
+        const acts = ['employer', 'me', 'group', 'mine', 'account', 'consent', 'followed', 'notifications', 'openToWork'].includes(route.owner) || route.key === 'api POST /jobs/{id:int}/applications';
         if (acts && !SCOPED.test(route.body)) problems.push(`${route.key}: does not scope the query to the signed-in user`);
         const recordId = route.path.match(/\{(\w+):int\}/)?.[1];
         if (acts && recordId && !new RegExp(`user\\.GetId\\(\\)\\s*,\\s*${recordId}\\b|\\(\\s*user\\s*,\\s*service\\s*,\\s*${recordId}\\b`).test(route.body))
@@ -113,9 +143,25 @@ const findProblems = (text: string) => {
 };
 
 describe('endpoint authorisation (API-02)', () => {
-    const endpointFiles = ['V1Endpoints.cs', 'MessageEndpoints.cs', 'BillingEndpoints.cs', 'SavedSearchEndpoints.cs', 'AccountEndpoints.cs', 'CompanyEndpoints.cs'].map((name) =>
-        join(apiDir, 'Endpoints', name),
-    );
+    const endpointFiles = [
+        'V1Endpoints.cs',
+        'MessageEndpoints.cs',
+        'InterviewEndpoints.cs',
+        'SavedListEndpoints.cs',
+        'PushEndpoints.cs',
+        'JobSearchEndpoints.cs',
+        'EmailVerificationEndpoints.cs',
+        'ConsentEndpoints.cs',
+        'ModerationEndpoints.cs',
+        'BillingEndpoints.cs',
+        'SavedSearchEndpoints.cs',
+        'SignInEndpoints.cs',
+        'AccountEndpoints.cs',
+        'CompanyEndpoints.cs',
+        'NotificationEndpoints.cs',
+        'ReminderEndpoints.cs',
+        'SeekerSearchEndpoints.cs',
+    ].map((name) => join(apiDir, 'Endpoints', name));
     const text = endpointFiles.map((file) => readFileSync(file, 'utf8')).join('\n');
 
     it('finds the routes it is meant to check', () => {
@@ -139,7 +185,9 @@ describe('endpoint authorisation (API-02)', () => {
             .map((file: string) => file.replace(`${apiDir}/`, ''))
             .sort();
         // MIG-02: OpenApiDocument.cs maps GET /openapi/v1.json, which is public on purpose and off unless OpenApi:Enabled (Development by default); it is not under /api/v1.
-        expect(others).toEqual(['ErrorTracking/ErrorTrackingSetup.cs', 'Infrastructure/OpenApiDocument.cs']);
+        // FEAT-34: SeoEndpoints.cs maps the crawler page and sitemaps: public on purpose, read-only, outside /api/v1.
+        expect(others).toEqual(['Endpoints/SeoEndpoints.cs', 'ErrorTracking/ErrorTrackingSetup.cs', 'Infrastructure/OpenApiDocument.cs']);
+        expect(readFileSync(`${apiDir}/Endpoints/SeoEndpoints.cs`, 'utf8')).not.toMatch(/\.Map(Post|Put|Patch|Delete|Methods)\(/);
     });
 
     it('the whole employer, admin and inbox areas are protected as groups', () => {

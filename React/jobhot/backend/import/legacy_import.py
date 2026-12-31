@@ -57,9 +57,9 @@ LEGACY_UTC_COLUMNS = [
     ("employers", "created_at"),
 ]
 # Tables that hold nothing at import time. A row in one of them would be a datetime nobody converted.
-EMPTY_AT_IMPORT = ["otp_tokens", "password_resets", "contact_messages", "admin_audit_log", "refresh_tokens", "email_verifications", "application_messages", "billing_orders", "billing_features", "saved_searches", "company_follows"]
+EMPTY_AT_IMPORT = ["otp_tokens", "password_resets", "contact_messages", "admin_audit_log", "refresh_tokens", "email_verifications", "application_messages", "billing_orders", "billing_features", "saved_searches", "company_follows", "application_interviews", "saved_job_lists", "job_reports", "notifications", "reminders_sent", "seeker_contacts", "seeker_open", "push_subscriptions", "user_totp", "user_recovery_codes", "external_logins"]
 # Columns the patches add that the legacy schema never filled: all NULL after the import.
-NULL_AT_IMPORT = [("users", "deleted_at"), ("users", "email_verified_at"), ("users", "consent_at"), ("users", "password_changed_at"), ("jobs", "deleted_at"), ("stored_files", "deleted_at")]
+NULL_AT_IMPORT = [("users", "deleted_at"), ("users", "email_verified_at"), ("users", "consent_at"), ("users", "password_changed_at"), ("jobs", "deleted_at"), ("stored_files", "deleted_at"), ("employers", "verified_at"), ("application_notes", "updated_at"), ("application_events", "created_at"), ("application_events", "seen_at")]
 # Written by the import itself, in UTC (database defaults).
 WRITTEN_BY_IMPORT = [("employers", "updated_at"), ("stored_files", "created_at"), ("schema_migrations", "applied_at")]
 

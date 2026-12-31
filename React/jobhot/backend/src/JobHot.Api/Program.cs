@@ -12,6 +12,7 @@ using JobHot.Application.Employer;
 using JobHot.Application.Feedback;
 using JobHot.Application.Files;
 using JobHot.Application.Jobs;
+using JobHot.Application.Maintenance;
 using JobHot.Application.Seeker;
 using JobHot.Infrastructure;
 using Microsoft.AspNetCore.DataProtection;
@@ -29,14 +30,19 @@ var configuration = builder.Configuration;
 // `Section__Key_FILE=/run/secrets/x` reads a secret from a file (Docker / Compose secrets), then the API refuses to start outside Development
 // on a missing or placeholder required value (DEP-05). The operator commands need only the database and the hash key.
 configuration.AddFileSecrets();
-StartupConfiguration.EnsureValid(configuration, builder.Environment, AdminCommand.IsRequested(args) || JobAlertsCommand.IsRequested(args) ? StartupChecks.Operator : StartupChecks.Server);
+StartupConfiguration.EnsureValid(configuration, builder.Environment, AdminCommand.IsRequested(args) || JobAlertsCommand.IsRequested(args) || MaintenanceCommand.IsRequested(args) ? StartupChecks.Operator : StartupChecks.Server);
 
 builder.Services.Configure<AuthOptions>(configuration.GetSection(AuthOptions.Section));
 builder.Services.Configure<RateLimitOptions>(configuration.GetSection(RateLimitOptions.Section));
 builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping);
+builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Converters.Add(new JobHot.Api.Infrastructure.UtcDateTimeConverter()));
 
 // Application services (the composition root lives here so the Application project stays framework-free).
+builder.Services.AddSingleton<StatsCache>(); // NEW-108
+builder.Services.AddSingleton<SearchIndex>(); // NEW-238
 builder.Services.AddScoped<JobQueryService>();
+builder.Services.AddScoped<JobHot.Application.Seo.SeoService>();
+builder.Services.AddMemoryCache();
 builder.Services.AddScoped<CategoryQueryService>();
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<AccountAccessService>();
@@ -48,10 +54,22 @@ builder.Services.AddScoped<JobHot.Application.Account.AccountService>();
 builder.Services.AddScoped<JobHot.Application.Alerts.SavedSearchService>();
 builder.Services.AddScoped<AdminService>();
 builder.Services.AddScoped<AdminBootstrapService>();
+builder.Services.AddScoped<AdminAccountService>();
+builder.Services.AddScoped<MaintenanceService>(); // FEAT-13
+builder.Services.AddScoped<JobHot.Application.Seekers.SeekerSearchService>(); // FEAT-14
+builder.Services.AddScoped<JobHot.Application.Reminders.ReminderService>(); // NEW-125
+builder.Services.AddScoped<TwoFactorService>(); // FEAT-18
+builder.Services.AddScoped<ExternalSignInService>();
+builder.Services.AddSingleton<ISecretProtector, TwoFactorSecrets>();
+builder.Services.AddSingleton(configuration.GetSection(GoogleOptions.Section).Get<GoogleOptions>() ?? new GoogleOptions());
+builder.Services.AddSingleton<GoogleSignIn>();
+builder.Services.AddSingleton<OAuthProviders>();
 builder.Services.AddScoped<PasswordResetService>();
 builder.Services.AddScoped<FileStore>();
 builder.Services.AddScoped<AccountFileService>();
 builder.Services.AddScoped<AvatarService>();
+builder.Services.AddScoped<LanguagePreferenceService>();
+builder.Services.AddScoped<CompanyLogoService>();
 builder.Services.AddSingleton<ISecretGenerator, CryptoSecretGenerator>();
 builder.Services.AddSingleton<PasswordTimingDecoy>();
 builder.Services.AddInfrastructure(configuration, builder.Environment);
@@ -90,6 +108,12 @@ if (JobAlertsCommand.IsRequested(args))
     return;
 }
 
+if (MaintenanceCommand.IsRequested(args))
+{
+    Environment.ExitCode = await MaintenanceCommand.RunAsync(app.Services, args, Console.Out, Console.Error, CancellationToken.None);
+    return;
+}
+
 if (AdminCommand.IsRequested(args))
 {
     Environment.ExitCode = await AdminCommand.RunAsync(app.Services, args, Console.Out, Console.Error, CancellationToken.None);
@@ -107,10 +131,12 @@ app.UseJobHotCsrfGuard();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseNfcInput(); // NEW-124: after routing, so each route's body limit already applies
 
 app.MapHealthChecks("/health/live", new() { Predicate = _ => false });
 app.MapHealthChecks("/health/ready", new() { Predicate = check => check.Tags.Contains("ready") });
 app.MapV1();
+app.MapSeo(); // FEAT-34: crawler pages and sitemaps
 app.MapJobHotOpenApi(configuration, app.Environment); // MIG-02: /openapi/v1.json, only when OpenApi:Enabled (Development by default)
 
 app.Run();

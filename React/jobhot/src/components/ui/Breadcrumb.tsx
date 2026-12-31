@@ -1,9 +1,10 @@
+import i18n from '../../i18n';
 import { Link } from 'react-router-dom';
 import { ChevronRight } from 'lucide-react';
 
 /** The path to this page. The last item is the page itself and is not a link. */
 const Breadcrumb = ({ items }: { items: ReadonlyArray<{ label: string; to?: string }> }) => (
-    <nav aria-label="Đường dẫn">
+    <nav aria-label={i18n.t('Đường dẫn')}>
         <ol className="flex flex-wrap items-center gap-1 text-sm text-muted">
             {items.map((item, index) => {
                 const last = index === items.length - 1;

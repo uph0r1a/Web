@@ -1,3 +1,4 @@
+import i18n from '../../i18n';
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { AlertTriangle, type LucideIcon } from 'lucide-react';
 import Button from '../ui/Button';
@@ -61,17 +62,18 @@ interface ConfirmDialogProps {
     onConfirm: () => void;
     onClose: () => void;
     loading?: boolean;
+    disabled?: boolean;
 }
 
-export const ConfirmDialog = ({ title, children, confirmLabel, onConfirm, onClose, loading }: ConfirmDialogProps) => (
+export const ConfirmDialog = ({ title, children, confirmLabel, onConfirm, onClose, loading, disabled }: ConfirmDialogProps) => (
     <Dialog size="sm" title={title} onClose={onClose}>
         <div className="flex items-start gap-3 text-[15px] leading-relaxed text-muted">
             <AlertTriangle className="mt-0.5 size-5 shrink-0 text-danger" aria-hidden="true" />
             <div>{children}</div>
         </div>
         <div className="mt-6 flex justify-end gap-3">
-            <Button variant="secondary" onClick={onClose}>Hủy</Button>
-            <Button variant="danger" loading={loading} onClick={onConfirm}>{confirmLabel}</Button>
+            <Button variant="secondary" onClick={onClose}>{i18n.t('Hủy')}</Button>
+            <Button variant="danger" loading={loading} disabled={disabled} onClick={onConfirm}>{confirmLabel}</Button>
         </div>
     </Dialog>
 );

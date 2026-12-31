@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 import { useCallback, useEffect, useState } from 'react';
 import { rest } from '../lib/api';
 import * as schemas from '../lib/apiSchemas';
@@ -23,7 +24,7 @@ export default function useSavedSearches() {
         () =>
             rest('/me/saved-searches', { schema: schemas.savedSearches }).then((result) => {
                 if (result.ok && result.data) setAccount(result.data);
-                else setError(result.message || 'Không tải được tìm kiếm đã lưu.');
+                else setError(result.message || i18n.t('Không tải được tìm kiếm đã lưu.'));
             }),
         [],
     );
@@ -35,13 +36,13 @@ export default function useSavedSearches() {
     const act = async (request: Promise<{ ok: boolean; message?: string }>) => {
         setError('');
         const result = await request;
-        if (!result.ok) setError(result.message || 'Không lưu được. Vui lòng thử lại.');
+        if (!result.ok) setError(result.message || i18n.t('Không lưu được. Vui lòng thử lại.'));
         await reload();
     };
 
     const keepLocal = (list: SearchItem[]) => {
         setLocal(list);
-        setError(writeSavedSearches(list) ? '' : 'Trình duyệt không cho lưu, tìm kiếm này sẽ mất khi bạn đóng trang.');
+        setError(writeSavedSearches(list) ? '' : i18n.t('Trình duyệt không cho lưu, tìm kiếm này sẽ mất khi bạn đóng trang.'));
     };
 
     return {

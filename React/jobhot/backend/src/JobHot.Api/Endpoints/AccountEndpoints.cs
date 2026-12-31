@@ -1,3 +1,4 @@
+using JobHot.Application.Auth;
 using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http.Json;
@@ -42,6 +43,14 @@ internal static class AccountEndpoints
             SessionCookie.Clear(http);
             return Results.NoContent();
         }).Produces(StatusCodes.Status204NoContent);
+
+        account.MapPut("/language", async (LanguageBody body, ClaimsPrincipal user, LanguagePreferenceService service, CancellationToken ct) =>
+        {
+            var result = await service.SetAsync(user.GetId(), body.Language, ct);
+            return result.IsSuccess ? Results.NoContent() : ErrorResults.Problem(result.Error);
+        })
+            .Produces(StatusCodes.Status204NoContent)
+            .Problems(400, 404);
 
         account.MapPut("/password", async (ChangePasswordBody body, ClaimsPrincipal user, HttpContext http, AccountService service, AccessTokenIssuer tokens, CancellationToken ct) =>
         {
@@ -90,3 +99,5 @@ internal static class AccountEndpoints
         }).Produces(StatusCodes.Status204NoContent).Problems(400);
     }
 }
+
+public sealed record LanguageBody(string? Language);

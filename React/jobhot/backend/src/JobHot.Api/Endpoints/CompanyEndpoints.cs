@@ -38,11 +38,11 @@ internal static class CompanyEndpoints
         }).Produces<CompanyProfileDto>()
             .Problems(404);
 
-        api.MapGet("/companies/{id:int}/jobs", async (int id, int? page, int? pageSize, [FromServices] CompanyService service, CancellationToken ct) =>
+        api.MapGet("/companies/{id:int}/jobs", async (int id, int? page, int? pageSize, [FromServices] CompanyService service, TimeProvider clock, CancellationToken ct) =>
         {
             var (current, size) = (Paging.Page(page), Paging.Size(pageSize));
             var result = await service.ListOpenJobsAsync(id, current, size, ct);
-            return TypedResults.Ok(new PagedDto<JobDto>(result.Items.Select(JobDto.From).ToList(), current, size, result.Total));
+            return TypedResults.Ok(new PagedDto<JobDto>(result.Items.Select(j => JobDto.From(j, JobCalendar.Today(clock))).ToList(), current, size, result.Total));
         }).Problems(400);
 
         var followed = api.MapGroup("/me/followed-companies");
@@ -51,11 +51,11 @@ internal static class CompanyEndpoints
         followed.MapGet("", async (ClaimsPrincipal user, [FromServices] CompanyService service, CancellationToken ct) =>
             TypedResults.Ok((await service.ListFollowedAsync(user.GetId(), ct)).Select(CompanySummaryDto.From).ToList()));
 
-        followed.MapGet("/jobs", async (int? page, int? pageSize, ClaimsPrincipal user, [FromServices] CompanyService service, CancellationToken ct) =>
+        followed.MapGet("/jobs", async (int? page, int? pageSize, ClaimsPrincipal user, [FromServices] CompanyService service, TimeProvider clock, CancellationToken ct) =>
         {
             var (current, size) = (Paging.Page(page), Paging.Size(pageSize));
             var result = await service.ListFollowedJobsAsync(user.GetId(), current, size, ct);
-            return TypedResults.Ok(new PagedDto<JobDto>(result.Items.Select(JobDto.From).ToList(), current, size, result.Total));
+            return TypedResults.Ok(new PagedDto<JobDto>(result.Items.Select(j => JobDto.From(j, JobCalendar.Today(clock))).ToList(), current, size, result.Total));
         }).Problems(400);
 
         followed.MapPut("/{id:int}", async (int id, ClaimsPrincipal user, [FromServices] CompanyService service, CancellationToken ct) =>

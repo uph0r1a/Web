@@ -15,6 +15,8 @@ internal static class MessageEndpoints
     private static readonly Error ConversationNotFound = new(ErrorKind.NotFound, "message.not_found", "Không tìm thấy cuộc trò chuyện.");
     private static readonly Error MessageInvalid = new(ErrorKind.Validation, "message.invalid", "Tin nhắn phải có từ 1 đến 2000 ký tự.");
 
+    private static readonly Error ConversationClosed = new(ErrorKind.Conflict, "message.posting_removed", "Tin tuyển dụng đã bị gỡ nên không thể gửi thêm tin nhắn.");
+
     internal static void MapMessages(this RouteGroupBuilder api)
     {
         var group = api.MapGroup("/messages");
@@ -43,10 +45,16 @@ internal static class MessageEndpoints
         group.MapPost("/{id:int}", async (int id, Compose input, ClaimsPrincipal user, [FromServices] IMessageRepository inbox, CancellationToken ct) =>
         {
             if (input.Body?.Trim() is not { Length: > 0 and <= 2000 } body) return ErrorResults.Problem(MessageInvalid);
-            return await inbox.SendAsync(user.GetId(), id, body, ct) ? Results.NoContent() : ErrorResults.Problem(ConversationNotFound);
+            return await inbox.SendAsync(user.GetId(), id, body, ct) switch
+            {
+                SendOutcome.Sent => Results.NoContent(),
+                SendOutcome.Closed => ErrorResults.Problem(ConversationClosed),
+                _ => ErrorResults.Problem(ConversationNotFound),
+            };
         }).WithMetadata(new RequestSizeLimitAttribute(32768))
             .Produces(StatusCodes.Status204NoContent)
-            .Problems(400, 404);
+            .Problems(400, 404, 409)
+            .RequiresConsent();
         group.MapPost("/{id:int}/read/{through:int}", async (int id, int through, ClaimsPrincipal user, [FromServices] IMessageRepository inbox, CancellationToken ct) =>
             await inbox.ReadAsync(user.GetId(), id, through, ct) ? Results.NoContent() : ErrorResults.Problem(ConversationNotFound))
             .Produces(StatusCodes.Status204NoContent)
